@@ -34,7 +34,7 @@ from tkinter import ttk, filedialog, messagebox
 #  Constantes y configuración
 # ════════════════════════════════════════════════════════════════════
 APP_NAME = "Yaku Studio"
-APP_VERSION = "2026.12.16.11"     # se compara con version.json en GitHub
+APP_VERSION = "2026.12.16.12"     # se compara con version.json en GitHub
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".yaku_studio.json")
 OLD_CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".video_studio.json")   # versión anterior
 IS_WIN = os.name == "nt"
@@ -4257,8 +4257,8 @@ def local_addresses():
 PHONE_TMP = os.path.join(tempfile.gettempdir(), "Yaku Studio celular")
 
 
-def cleanup_phone_files(jobs, max_age=24 * 3600, served_grace=15 * 60):
-    """Borra de la PC los videos temporales del celular: 15 min después de guardarlos en el
+def cleanup_phone_files(jobs, max_age=24 * 3600, served_grace=3 * 60):
+    """Borra de la PC los videos temporales del celular: 3 min después de guardarlos (completos) en el
     celular, o a las 24 horas si nunca se guardaron."""
     now = time.time()
     for it in list(jobs.values()):
@@ -4503,7 +4503,7 @@ def make_mobile_handler(base):
                 if not it or it.state != "done" or not it.filepath or not os.path.exists(it.filepath):
                     return self._send(404, {"error": "no existe"})
                 if self._send_file(it.filepath) and getattr(it, "dir", None) == PHONE_TMP:
-                    it.served_at = time.time()          # se borrará de la PC en 15 minutos
+                    it.served_at = time.time()          # se borrará de la PC en unos 3 minutos
                 return None
             return self._send(404, {"error": "no existe"})
 
@@ -4726,7 +4726,7 @@ async function poll(){
         n.textContent=(auto||(!j.saved&&mine))?'⬇ Guardándose en tu celular…':(j.saved?'✔ Guardado en tu celular (carpeta Descargas)':'');
         if(n.textContent)d.appendChild(n);
         const a=document.createElement('a');a.className='btn sec';a.href=j.file;a.textContent=j.saved||mine?'Guardar otra vez':'⬇ Guardar en el celular';a.setAttribute('download','');a.onclick=()=>setTimeout(poll,4000);d.appendChild(a);
-        if(j.temp&&j.saved){const m=document.createElement('div');m.className='muted';m.style.marginTop='6px';m.textContent='La PC lo borrará en unos minutos.';d.appendChild(m);}}
+        if(j.temp&&j.saved){const m=document.createElement('div');m.className='muted';m.style.marginTop='6px';m.textContent='La PC lo borrará en unos 3 minutos.';d.appendChild(m);}}
       else if(j.state==='done'&&j.playlist){const p=document.createElement('div');p.className='muted';p.textContent='Guardada en la PC (carpeta de la lista).';d.appendChild(p);}
       box.appendChild(d);});}
     if(js.some(j=>j.state==='running'||j.state==='queued'))timer=setTimeout(poll,1500);

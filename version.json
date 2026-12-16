@@ -1,6 +1,6 @@
 {
-  "version": "2026.12.16.11",
+  "version": "2026.12.16.12",
   "file": "yaku_studio.pyw",
-  "sha256": "dd689f482ee21f392a5e6d773cb83b73960c7628fcd99c235013a195b6b0319c",
-  "notes": "• El celular ya no pide el PIN cada vez: la PC recuerda los celulares aunque cierres o actualices Yaku Studio. Solo lo vuelve a pedir si pulsas «Cambiar PIN».\n• Lo que descargas desde el celular se guarda solo en el celular.\n• Yaku Studio puede quedarse junto al reloj y abrirse al encender la PC (Ajustes → Segundo plano)."
+  "sha256": "68cbaebd5932741227885f97751ad0e579033fe9e1d1a7e7c439253ba6f0fcaf",
+  "notes": "• Los videos pedidos desde el celular se borran de la PC unos 3 minutos después de guardarse completos en el celular (antes 15).\n• El celular ya no pide el PIN cada vez.\n• Lo que descargas desde el celular se guarda solo en el celular."
 }
