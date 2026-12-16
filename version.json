@@ -1,6 +1,6 @@
 {
-  "version": "2026.12.16.4",
+  "version": "2026.12.16.5",
   "file": "yaku_studio.pyw",
-  "sha256": "b297c5d9c0ca6ec3df25b1bb63928a73f4216e65124722b7d024cf99fea56bc7",
-  "notes": "• NUEVO: Modo celular. En «Descargar video» pulsa «Usar desde el celular», escanea el código QR con tu celular, escribe el PIN y descarga desde el celular: la PC hace la descarga y luego la guardas en el teléfono.\n• Funciona fuera de casa si tienes Tailscale en la PC y en el celular.\n• Mejor calidad de audio y MP4 con H.264 (versiones anteriores)."
+  "sha256": "9e39360036370165c34d9f7cad50cedb1e4be50b344fd82c969fd459f2ce2af4",
+  "notes": "• Modo celular: ahora elige bien la red de tu casa (ya no usa redes virtuales como VirtualBox).\n• Nuevo botón «Permitir en el firewall» y «Probar en esta PC» en la ventana del modo celular."
 }

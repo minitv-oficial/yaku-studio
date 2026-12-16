@@ -34,7 +34,7 @@ from tkinter import ttk, filedialog, messagebox
 #  Constantes y configuración
 # ════════════════════════════════════════════════════════════════════
 APP_NAME = "Yaku Studio"
-APP_VERSION = "2026.12.16.4"     # se compara con version.json en GitHub
+APP_VERSION = "2026.12.16.5"     # se compara con version.json en GitHub
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".yaku_studio.json")
 OLD_CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".video_studio.json")   # versión anterior
 IS_WIN = os.name == "nt"
@@ -552,6 +552,16 @@ def error_hint(msg):
     if "requested format is not available" in m:
         return "No se encontró ese formato. Actualiza yt-dlp en Ajustes o elige «Máxima calidad»."
     return "Prueba con Ajustes → Actualizar yt-dlp y vuelve a intentarlo."
+
+
+def open_url(url):
+    try:
+        if IS_WIN:
+            os.startfile(url)
+        else:
+            subprocess.Popen(["xdg-open", url])
+    except OSError:
+        pass
 
 
 def last_errors(lines, n=6):
@@ -4145,31 +4155,67 @@ def _new_pin():
     return f"{int.from_bytes(os.urandom(4), 'big') % 1000000:06d}"
 
 
+VIRTUAL_ADAPTERS = ("virtualbox", "vmware", "vethernet", "hyper-v", "wsl", "loopback", "bluetooth",
+                    "docker", "vpn", "radmin", "hamachi", "zerotier")
+
+
+def _ipconfig_adapters():
+    """{ip: nombre del adaptador} leyendo 'ipconfig' (Windows, en cualquier idioma)."""
+    out = {}
+    if not IS_WIN:
+        return out
+    rc, txt, _ = run_capture(["ipconfig"], timeout=15)
+    if rc != 0:
+        return out
+    name = ""
+    for line in txt.splitlines():
+        if line and not line[0].isspace():
+            name = line.strip().rstrip(":")
+        elif "IPv4" in line and ":" in line:
+            ip = line.split(":")[-1].strip().split("(")[0].strip()
+            if re.match(r"^\d+\.\d+\.\d+\.\d+$", ip):
+                out[ip] = name
+    return out
+
+
+def primary_ip():
+    """La IP que usa la PC para salir a internet (la del Wi-Fi o cable de casa)."""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))                  # UDP: no envía nada, solo elige la ruta
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return None
+
+
 def local_addresses():
-    """[(tipo, ip)]: 'wifi' para la red de casa, 'tailscale' para usar fuera de casa."""
-    ips = set()
+    """[(tipo, ip)]: 'wifi' = red de casa (primero la principal), 'tailscale' = fuera de casa.
+    Se ignoran las redes virtuales (VirtualBox, VMware, Hyper-V/WSL…), que el celular no puede ver."""
+    names = _ipconfig_adapters()
+    ips = set(names)
     try:
         for res in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
             ips.add(res[4][0])
     except OSError:
         pass
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("10.255.255.255", 1))            # no envía nada: solo averigua la IP principal
-        ips.add(s.getsockname()[0])
-        s.close()
-    except OSError:
-        pass
+    main = primary_ip()
+    if main:
+        ips.add(main)
     out = []
-    for ip in sorted(ips):
-        if ip.startswith("127.") or ip.startswith("169.254."):
+    for ip in ips:
+        if ip.startswith(("127.", "169.254.")) or ip == "0.0.0.0":
             continue
         parts = [int(p) for p in ip.split(".")]
-        if parts[0] == 100 and 64 <= parts[1] <= 127:
+        adapter = names.get(ip, "").lower()
+        if (parts[0] == 100 and 64 <= parts[1] <= 127) or "tailscale" in adapter:
             out.append(("tailscale", ip))
-        else:
+        elif ip == main or not any(v in adapter for v in VIRTUAL_ADAPTERS):
+            if ip != main and parts[0] == 192 and parts[1] == 168 and parts[2] == 56:
+                continue                            # red típica de VirtualBox
             out.append(("wifi", ip))
-    out.sort(key=lambda t: (t[0] != "wifi", t[1]))
+    out.sort(key=lambda t: (t[0] != "wifi", t[1] != main, t[1]))
     return out
 
 
@@ -4512,7 +4558,7 @@ class MobileDialog(BaseDialog):
     """Activar el modo celular y mostrar el QR / PIN."""
 
     def __init__(self, app):
-        super().__init__(app, "Usar desde el celular", 620, 640, resizable=True)
+        super().__init__(app, "Usar desde el celular", 640, 760, resizable=True)
         self.render()
 
     def render(self):
@@ -4559,6 +4605,19 @@ class MobileDialog(BaseDialog):
                 tk.Label(self.body, text="1) Escanea el código con la cámara del celular.  2) Escribe el PIN.\n"
                                          "Consejo: en el celular, menú del navegador → «Agregar a pantalla de inicio».",
                          font=(FONT, fs(9)), bg=C_CARD, fg=C_MUTED, justify="center").pack(pady=(8, 0))
+                hb = tk.Frame(self.body, bg=C_SOFT, padx=12, pady=8)
+                hb.pack(fill="x", pady=(10, 0))
+                tk.Label(hb, text="¿No abre en el celular?  1) El celular debe estar en el mismo Wi-Fi (o con "
+                                  "Tailscale encendido).  2) Pulsa «Permitir en el firewall» y acepta la ventana de Windows.",
+                         font=(FONT, fs(9)), bg=C_SOFT, fg=C_TEXT, justify="left", anchor="w",
+                         wraplength=app.px(540)).pack(fill="x")
+                br = tk.Frame(hb, bg=C_SOFT)
+                br.pack(fill="x", pady=(6, 0))
+                FlatButton(br, "Permitir en el firewall", self.allow_firewall, kind="outline", padx=10, pady=3).pack(side="left")
+                FlatButton(br, "Probar en esta PC", lambda: open_url(self.var_url.get()), padx=10, pady=3).pack(
+                    side="left", padx=8)
+                self.lbl_fw = tk.Label(hb, text="", font=(FONT, fs(9)), bg=C_SOFT, fg=C_MUTED, anchor="w")
+                self.lbl_fw.pack(fill="x")
         else:
             tk.Label(self.body, text="Enciende el modo celular para ver el código QR.\n\nLa primera vez, Windows "
                                      "puede preguntar si permites que Yaku Studio use la red: pulsa «Permitir acceso».",
@@ -4576,6 +4635,21 @@ class MobileDialog(BaseDialog):
     def toggle(self, on):
         self.app.set_mobile(on)
         self.render()
+
+    def allow_firewall(self):
+        """Abre la ventana de Windows (administrador) para permitir el puerto del modo celular."""
+        if not IS_WIN:
+            return
+        port = int(self.app.cfg.get("mobile_port", 8765))
+        rule = (f"advfirewall firewall add rule name=YakuStudio_celular dir=in action=allow "
+                f"protocol=TCP localport={port} profile=any")
+        ps = f"Start-Process netsh -Verb RunAs -ArgumentList '{rule}'"
+        try:
+            subprocess.Popen(["powershell", "-NoProfile", "-Command", ps], creationflags=NO_WINDOW)
+            self.lbl_fw.configure(text="Acepta la ventana de Windows que aparece (pide permiso de administrador). "
+                                       "Luego vuelve a escanear el código.", fg=C_BLUE)
+        except OSError as e:
+            self.lbl_fw.configure(text=f"No se pudo abrir: {e}", fg=C_ERR)
 
     def new_pin(self):
         self.app.cfg["mobile_pin"] = _new_pin()
