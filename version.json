@@ -1,6 +1,6 @@
 {
-  "version": "2026.12.16.16",
+  "version": "2026.12.16.17",
   "file": "yaku_studio.pyw",
-  "sha256": "e24a8b7c94f2518c26bc624ddc4933348e60c3335d299a08a6c4e7aca269bf7a",
-  "notes": "• Arreglo: el instalador y el apagado de Windows ya pueden cerrar Yaku Studio aunque esté junto al reloj.\n• El modo celular funciona también en PCs con el instalador antiguo."
+  "sha256": "300a6bc445d2e3692edfdc4aa3becdd11c89ddf068e7cde40504bcbd6ee0a373",
+  "notes": "• NUEVO: Una sola app en el celular para todas tus PCs. Toca el nombre de la PC arriba, «Buscar mis PCs», elige en cuál descargar y ponle el nombre que quieras (✎ Nombre).\n• La app del celular abre aunque la PC donde la instalaste esté apagada.\n• El instalador y el apagado de Windows ya pueden cerrar Yaku Studio."
 }

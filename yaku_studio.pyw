@@ -34,7 +34,7 @@ from tkinter import ttk, filedialog, messagebox
 #  Constantes y configuración
 # ════════════════════════════════════════════════════════════════════
 APP_NAME = "Yaku Studio"
-APP_VERSION = "2026.12.16.16"     # se compara con version.json en GitHub
+APP_VERSION = "2026.12.16.17"     # se compara con version.json en GitHub
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".yaku_studio.json")
 OLD_CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".video_studio.json")   # versión anterior
 IS_WIN = os.name == "nt"
@@ -4347,6 +4347,33 @@ def enable_tailscale_https(port, on_link=None, wait=300):
     return url, None, "Listo"
 
 
+def tailscale_peers():
+    """Equipos de tu red Tailscale (sin celulares), con su dirección https."""
+    ts = tailscale_exe()
+    if not ts:
+        return []
+    rc, out, _ = run_capture([ts, "status", "--json"], timeout=15)
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return []
+    res = []
+    for p in [data.get("Self") or {}] + list((data.get("Peer") or {}).values()):
+        name = (p.get("DNSName") or "").rstrip(".")
+        if not name or str(p.get("OS", "")).lower() in ("android", "ios"):
+            continue
+        if p is not data.get("Self") and not p.get("Online", False):
+            continue
+        res.append({"name": p.get("HostName") or name.split(".")[0], "url": f"https://{name}"})
+    return res
+
+
+ALLOWED_ORIGIN = re.compile(
+    r"^(https://[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net"
+    r"|https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+"
+    r"|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+))(:\d+)?$")
+
+
 def mobile_options(info):
     """Opciones sencillas para el celular."""
     vids = {o["key"]: o for o in generic_video_options()}
@@ -4548,7 +4575,7 @@ def make_mobile_handler(base):
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
-            for k, v in (headers or {}).items():
+            for k, v in list(self._cors().items()) + list((headers or {}).items()):
                 self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
@@ -4562,12 +4589,35 @@ def make_mobile_handler(base):
             except ValueError:
                 return {}
 
+        def _cors(self):
+            """La app del celular instalada desde una PC puede manejar tus otras PCs."""
+            origin = self.headers.get("Origin") or ""
+            if origin and ALLOWED_ORIGIN.match(origin.lower()):
+                return {"Access-Control-Allow-Origin": origin, "Access-Control-Allow-Credentials": "true",
+                        "Vary": "Origin"}
+            return {}
+
+        def do_OPTIONS(self):
+            self.send_response(204)
+            for k, v in self._cors().items():
+                self.send_header(k, v)
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Yaku-Token")
+            self.send_header("Access-Control-Max-Age", "600")
+            if self.headers.get("Access-Control-Request-Private-Network"):
+                self.send_header("Access-Control-Allow-Private-Network", "true")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
         def _authed(self):
+            cands = [self.headers.get("X-Yaku-Token") or ""]
+            q = urllib.parse.parse_qs(self.path.partition("?")[2])
+            cands += q.get("t", [])
             for part in (self.headers.get("Cookie") or "").split(";"):
                 k, _, v = part.strip().partition("=")
-                if k == "yk" and v and hashlib.sha256(v.encode()).hexdigest() in self.srv.tokens:
-                    return True
-            return False
+                if k == "yk":
+                    cands.append(v)
+            return any(v and hashlib.sha256(v.encode()).hexdigest() in self.srv.tokens for v in cands)
 
         # ── rutas ──
         def do_GET(self):
@@ -4579,9 +4629,7 @@ def make_mobile_handler(base):
             if path in ("/icon-192.png", "/icon-512.png"):
                 return self._send(200, base64.b64decode(PWA_ICONS[int(path[6:9])]), "image/png")
             if path == "/sw.js":
-                return self._send(200, "self.addEventListener('install',e=>self.skipWaiting());"
-                                       "self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));"
-                                       "self.addEventListener('fetch',e=>{});", "text/javascript; charset=utf-8")
+                return self._send(200, MOBILE_SW, "text/javascript; charset=utf-8")
             if path == "/manifest.json":
                 return self._send(200, {"name": APP_NAME, "short_name": "Yaku", "id": "/", "scope": "/",
                                         "start_url": "/", "display": "standalone", "orientation": "portrait",
@@ -4593,10 +4641,14 @@ def make_mobile_handler(base):
                                                   {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png",
                                                    "purpose": "any"}]},
                                   "application/manifest+json")
+            if path == "/api/hello":                     # sin PIN: solo dice «aquí hay un Yaku Studio»
+                return self._send(200, {"app": "yaku", "pc": socket.gethostname(), "version": APP_VERSION})
             if not self._authed():
                 return self._send(401, {"error": "pin"})
             if path == "/api/info":
                 return self._send(200, {"app": APP_NAME, "version": APP_VERSION, "pc": socket.gethostname()})
+            if path == "/api/pcs":
+                return self._send(200, tailscale_peers())
             if path == "/api/jobs":
                 out = []
                 for jid, it in list(self.srv.jobs.items())[::-1]:
@@ -4629,6 +4681,8 @@ def make_mobile_handler(base):
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(size))
+            for k, v in self._cors().items():
+                self.send_header(k, v)
             self.send_header("Content-Disposition",
                              f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{urllib.parse.quote(name)}")
             self.end_headers()
@@ -4653,7 +4707,7 @@ def make_mobile_handler(base):
                     self.srv.app.cfg["mobile_sessions"] = list(self.srv.tokens)
                     self.srv.app.ui(save_cfg, self.srv.app.cfg)
                     self.srv.fails.pop(ip, None)
-                    return self._send(200, {"ok": True}, headers={
+                    return self._send(200, {"ok": True, "token": tok}, headers={
                         "Set-Cookie": f"yk={tok}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict"})
                 n += 1
                 self.srv.fails[ip] = (n, time.time() + 60 if n >= 5 else 0)
@@ -4709,6 +4763,19 @@ def make_mobile_handler(base):
     return MobileHandler
 
 
+MOBILE_SW = r"""const C='yaku-1', SHELL=['/','/icon.png','/icon-192.png','/icon-512.png','/manifest.json'];
+self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(C).then(c=>c.addAll(SHELL)).catch(()=>{}));});
+self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));
+self.addEventListener('fetch',e=>{
+  const u=new URL(e.request.url);
+  if(e.request.method!=='GET'||u.origin!==location.origin||SHELL.indexOf(u.pathname)<0)return;
+  const key=u.pathname;
+  const net=new Promise((ok,no)=>{setTimeout(()=>no('lento'),4000);
+    fetch(e.request).then(r=>{if(r.ok){const cp=r.clone();caches.open(C).then(c=>c.put(key,cp));}ok(r);},no);});
+  e.respondWith(net.catch(()=>caches.match(key).then(r=>r||fetch(e.request))));
+});
+"""
+
 MOBILE_HTML = r"""<!DOCTYPE html>
 <html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
@@ -4744,12 +4811,22 @@ button:disabled{opacity:.5}
 .spin{display:inline-block;width:16px;height:16px;border:2px solid #555;border-top-color:#fff;border-radius:50%;animation:s 1s linear infinite;vertical-align:-3px;margin-right:6px}
 @keyframes s{to{transform:rotate(360deg)}}
 .hide{display:none}
+.pcbtn{color:#fff;font-weight:600;border-bottom:1px dashed #9AA0A8;cursor:pointer}
+.pcrow{display:flex;align-items:center;gap:8px;padding:10px;border:1px solid #3A3D45;border-radius:10px;margin-top:8px}
+.pcrow.sel{border-color:#FF2D87;background:#2E2330}
+.pcrow div{flex:1;min-width:0}.pcrow b{display:block;font-size:15px}.pcrow span{font-size:11px;color:#9AA0A8;word-break:break-all}
+.pcrow button{width:auto;margin:0;padding:8px 11px;font-size:13px;background:#2B2D34;border:1px solid #3A3D45}
 </style></head><body>
-<header><img src="/icon.png" alt=""><div><b>__APP__</b><small id="pc">Modo celular</small></div></header>
+<header><img src="/icon.png" alt=""><div style="flex:1"><b>__APP__</b>
+ <small>PC: <span id="pc" class="pcbtn" onclick="togglePcs()">…</span></small></div></header>
 <main>
-<div id="login" class="card hide"><h2>Escribe el PIN que aparece en tu PC</h2>
+<div id="pcs" class="card hide"><h2>¿En qué PC descargar?</h2><div id="pclist"></div>
+ <button class="sec" onclick="discover()">Buscar mis PCs</button><div id="pcmsg" class="muted" style="margin-top:8px"></div>
+ <div class="muted" style="margin-top:8px">Las PCs deben estar prendidas, con Yaku Studio abierto y «Activar app (https)» hecho.</div></div>
+<div id="login" class="card hide"><h2 id="ltitle">Escribe el PIN que aparece en tu PC</h2>
  <input id="pin" type="tel" inputmode="numeric" maxlength="8" placeholder="PIN">
- <button onclick="login()">Entrar</button><div id="lerr" class="err"></div></div>
+ <button onclick="login()">Entrar</button><div id="lerr" class="err"></div>
+ <button class="sec" onclick="togglePcs(true)">Elegir otra PC</button></div>
 <div id="app" class="hide">
  <div class="card"><h2>Pega el enlace del video</h2>
   <textarea id="url" placeholder="Mantén presionado aquí y elige «Pegar»"></textarea>
@@ -4760,30 +4837,74 @@ button:disabled{opacity:.5}
   <button id="bdl" onclick="download()">Descargar</button></div>
  <div class="card"><h2>Mis descargas</h2><div id="jobs" class="muted">Todavía no hay descargas.</div>
   <button class="sec" onclick="clearDone()">Limpiar terminadas</button></div>
- <p class="muted" style="text-align:center">La descarga la hace tu PC. Cuando termine, pulsa «Guardar en el celular».</p>
+ <p class="muted" style="text-align:center">La descarga la hace la PC elegida. Cuando termina, se guarda sola en tu celular.</p>
 </div></main>
 <script>
-let cur=null, sel=null, timer=null;
+let cur=null, sel=null, timer=null, PCS=[], CUR=location.origin;
 const $=id=>document.getElementById(id);
+/* ── varias PCs en una sola app ── */
+function loadPcs(){try{PCS=JSON.parse(localStorage.getItem('ypcs')||'[]');}catch(e){PCS=[];}
+  if(!PCS.find(p=>p.url===location.origin))PCS.unshift({url:location.origin,name:'',alias:''});
+  CUR=localStorage.getItem('ycur')||location.origin; if(!PCS.find(p=>p.url===CUR))CUR=location.origin;}
+function savePcs(){try{localStorage.setItem('ypcs',JSON.stringify(PCS));localStorage.setItem('ycur',CUR);}catch(e){}}
+function P(){return PCS.find(p=>p.url===CUR)||{};}
+function remote(){return CUR!==location.origin;}
+function label(p){return p.alias||p.name||p.url.replace(/^https?:\/\//,'').split(/[.:]/)[0];}
+function hdr(x){const h=Object.assign({},x||{});if(remote()&&P().token)h['X-Yaku-Token']=P().token;return h;}
+function fileUrl(f){return remote()?CUR+f+'?t='+encodeURIComponent(P().token||''):f;}
 async function api(p, body){
-  const r = await fetch(p, body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const opt=body===undefined?{headers:hdr()}:{method:'POST',headers:hdr({'Content-Type':'application/json'}),body:JSON.stringify(body)};
+  const r = await fetch((remote()?CUR:'')+p, opt);
   if(r.status===401){show('login');throw new Error('pin');}
   return r.json();
 }
-function show(w){$('login').classList.toggle('hide',w!=='login');$('app').classList.toggle('hide',w!=='app');}
+function show(w){$('login').classList.toggle('hide',w!=='login');$('app').classList.toggle('hide',w!=='app');
+  if(w==='login')$('ltitle').textContent='Escribe el PIN que aparece en «'+label(P())+'»';}
+function renderPcBtn(){$('pc').textContent=label(P())+' ▾';}
+function togglePcs(force){const c=$('pcs');if(force===true)c.classList.remove('hide');else c.classList.toggle('hide');renderPcs();}
+function renderPcs(){const box=$('pclist');box.innerHTML='';
+  PCS.forEach(p=>{const d=document.createElement('div');d.className='pcrow'+(p.url===CUR?' sel':'');
+    const t=document.createElement('div');const b=document.createElement('b');b.textContent=(p.url===CUR?'✔ ':'')+label(p);
+    const s=document.createElement('span');s.textContent=(p.url===location.origin?'(la de esta app) ':'')+p.url.replace(/^https?:\/\//,'');
+    t.appendChild(b);t.appendChild(s);t.onclick=()=>pick(p.url);d.appendChild(t);
+    const r=document.createElement('button');r.textContent='✎ Nombre';r.onclick=()=>ren(p.url);d.appendChild(r);
+    if(p.url!==location.origin){const x=document.createElement('button');x.textContent='✕';x.onclick=()=>del(p.url);d.appendChild(x);}
+    box.appendChild(d);});}
+function pick(url){CUR=url;savePcs();$('pcs').classList.add('hide');$('res').classList.add('hide');cur=null;start();}
+function ren(url){const p=PCS.find(x=>x.url===url);const n=prompt('Nombre para esta PC (por ejemplo: PC sala)',p.alias||p.name||'');
+  if(n!==null){p.alias=n.trim();savePcs();renderPcs();renderPcBtn();}}
+function del(url){if(!confirm('¿Quitar esta PC de la lista?'))return;PCS=PCS.filter(x=>x.url!==url);if(CUR===url)CUR=location.origin;savePcs();renderPcs();start();}
+async function discover(){$('pcmsg').textContent='Buscando tus PCs…';
+  let list=[];for(const p of PCS){try{const r=await fetch((p.url===location.origin?'':p.url)+'/api/pcs',{headers:p.url===location.origin?{}:{'X-Yaku-Token':p.token||''}});
+    if(r.ok){list=await r.json();break;}}catch(e){}}
+  let nuevos=0;
+  await Promise.all(list.map(async c=>{if(PCS.find(x=>x.url===c.url)&&PCS.find(x=>x.url===c.url).name)return;
+    try{const ctl=new AbortController();setTimeout(()=>ctl.abort(),6000);
+      const j=await (await fetch(c.url+'/api/hello',{signal:ctl.signal})).json();
+      if(j.app==='yaku'){let p=PCS.find(x=>x.url===c.url);if(!p){p={url:c.url,name:j.pc,alias:''};PCS.push(p);nuevos++;}else p.name=j.pc;}}catch(e){}}));
+  savePcs();renderPcs();
+  $('pcmsg').textContent=nuevos?('Listo: se agregaron '+nuevos+' PC(s). Toca una para usarla.'):
+    (list.length?'No encontré PCs nuevas. Revisa que estén prendidas, con Yaku Studio abierto y la app (https) activada.':
+     'No pude buscar. Entra primero con el PIN de alguna PC y revisa que Tailscale esté encendido.');}
 (function(){const q=new URLSearchParams(location.search);
   const m=[q.get('url'),q.get('text'),q.get('title')].join(' ').match(/https?:\/\/[^\s"'<>]+/);
   if(m){try{sessionStorage.setItem('yshare',m[0]);}catch(e){} history.replaceState(null,'','/');}})();
 async function start(){
-  try{const i=await api('/api/info');$('pc').textContent='Conectado a '+i.pc;show('app');poll();
+  loadPcs();renderPcBtn();
+  try{const i=await api('/api/info');const p=P();if(p.name!==i.pc){p.name=i.pc;savePcs();}renderPcBtn();show('app');poll();
     let sh=null;try{sh=sessionStorage.getItem('yshare');sessionStorage.removeItem('yshare');}catch(e){}
-    if(sh){$('url').value=sh;analyze();}}catch(e){}
+    if(sh){$('url').value=sh;analyze();}}
+  catch(e){if(e.message!=='pin'){show('app');$('jobs').textContent='No se pudo conectar con «'+label(P())+
+    '». ¿Está prendida, con Yaku Studio abierto y Tailscale encendido? Toca el nombre de la PC arriba para elegir otra.';}}
   if(navigator.clipboard&&navigator.clipboard.readText)$('bpaste').classList.remove('hide');
 }
 async function login(){
   $('lerr').textContent='';
-  const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pin:$('pin').value})});
-  const j=await r.json(); if(j.ok){start();} else $('lerr').textContent=j.error||'Error';
+  try{const r=await fetch((remote()?CUR:'')+'/api/login',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({pin:$('pin').value})});
+    const j=await r.json(); if(j.ok){if(remote()){P().token=j.token;savePcs();}$('pin').value='';start();}
+    else $('lerr').textContent=j.error||'Error';}
+  catch(e){$('lerr').textContent='No se pudo conectar con esa PC. ¿Está prendida y con Tailscale encendido?';}
 }
 async function pasteUrl(){try{$('url').value=await navigator.clipboard.readText();}catch(e){}}
 async function analyze(){
@@ -4807,18 +4928,18 @@ function drawOpts(){
     d.querySelector('b').textContent=o.label;d.querySelector('span').textContent=o.detail;
     d.onclick=()=>{sel=o.key;drawOpts();};$('opts').appendChild(d);});
 }
-function lsGet(k){try{return JSON.parse(localStorage.getItem(k)||'[]');}catch(e){return [];}}
+function lsGet(k){try{return JSON.parse(localStorage.getItem(k)||'[]').map(String);}catch(e){return [];}}
 function lsAdd(k,v){const a=lsGet(k);if(a.indexOf(v)<0){a.push(v);while(a.length>200)a.shift();
   try{localStorage.setItem(k,JSON.stringify(a));}catch(e){}}}
 function autoSave(j){                 /* guarda solo en el celular, sin tocar nada */
-  lsAdd('ydone',j.id);
-  const a=document.createElement('a');a.href=j.file;a.setAttribute('download','');a.style.display='none';
+  lsAdd('ydone',CUR+j.id);
+  const a=document.createElement('a');a.href=fileUrl(j.file);a.setAttribute('download','');a.style.display='none';
   document.body.appendChild(a);a.click();a.remove();setTimeout(poll,4000);
 }
 async function download(){
   if(!cur)return; $('bdl').disabled=true;
   try{const j=await api('/api/download',{id:cur.id,key:sel}); if(j.error)alert(j.error);
-    else{lsAdd('ymine',j.id);$('res').classList.add('hide');$('url').value='';poll();}}catch(e){}
+    else{lsAdd('ymine',CUR+j.id);$('res').classList.add('hide');$('url').value='';poll();}}catch(e){}
   $('bdl').disabled=false;
 }
 async function poll(){
@@ -4830,12 +4951,12 @@ async function poll(){
       const st=j.state==='done'?'<span class="ok">✔ Listo '+j.size+'</span>':(j.state==='error'?'<span class="bad">✘ Error</span>':j.status);
       d.innerHTML='<b></b><div class="muted"></div>'+(j.state==='running'||j.state==='queued'?'<div class="bar"><i style="width:'+j.percent+'%"></i></div>':'')+'<div class="muted st"></div>';
       d.querySelector('b').textContent=j.title;d.querySelector('.muted').textContent=j.label;d.querySelector('.st').innerHTML=st;
-      if(j.file){const mine=lsGet('ymine').indexOf(j.id)>=0, auto=mine&&lsGet('ydone').indexOf(j.id)<0;
+      if(j.file){const mine=lsGet('ymine').indexOf(CUR+j.id)>=0, auto=mine&&lsGet('ydone').indexOf(CUR+j.id)<0;
         if(auto)autoSave(j);
         const n=document.createElement('div');n.className='ok';n.style.marginTop='6px';
         n.textContent=(auto||(!j.saved&&mine))?'⬇ Guardándose en tu celular…':(j.saved?'✔ Guardado en tu celular (carpeta Descargas)':'');
         if(n.textContent)d.appendChild(n);
-        const a=document.createElement('a');a.className='btn sec';a.href=j.file;a.textContent=j.saved||mine?'Guardar otra vez':'⬇ Guardar en el celular';a.setAttribute('download','');a.onclick=()=>setTimeout(poll,4000);d.appendChild(a);
+        const a=document.createElement('a');a.className='btn sec';a.href=fileUrl(j.file);a.textContent=j.saved||mine?'Guardar otra vez':'⬇ Guardar en el celular';a.setAttribute('download','');a.onclick=()=>setTimeout(poll,4000);d.appendChild(a);
         if(j.temp&&j.saved){const m=document.createElement('div');m.className='muted';m.style.marginTop='6px';m.textContent='La PC lo borrará en unos 3 minutos.';d.appendChild(m);}}
       else if(j.state==='done'&&j.playlist){const p=document.createElement('div');p.className='muted';p.textContent='Guardada en la PC (carpeta de la lista).';d.appendChild(p);}
       box.appendChild(d);});}
