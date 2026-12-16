@@ -32,7 +32,7 @@ from tkinter import ttk, filedialog, messagebox
 #  Constantes y configuración
 # ════════════════════════════════════════════════════════════════════
 APP_NAME = "Yaku Studio"
-APP_VERSION = "2026.12.16.1"     # se compara con version.json en GitHub
+APP_VERSION = "2026.12.16.2"     # se compara con version.json en GitHub
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".yaku_studio.json")
 OLD_CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".video_studio.json")   # versión anterior
 IS_WIN = os.name == "nt"
@@ -1027,6 +1027,18 @@ def _fsize(f, dur):
     return s or 0
 
 
+# El MP4 lleva audio AAC (compatible con editores y celulares). En vez de usar el AAC de 128 kbps
+# de YouTube, se toma el MEJOR audio (normalmente Opus) y se convierte a AAC 256 kbps, sin pérdida audible.
+MP4_AUDIO = ["--ppa", "Merger+ffmpeg_o:-c:a aac -b:a 256k"]
+
+
+def best_audio(formats):
+    """El mejor audio, como lo elegiría yt-dlp (Premium > normal, sin DRC, mayor bitrate)."""
+    audios = [f for f in formats if f.get("vcodec") == "none" and f.get("acodec") not in (None, "none")]
+    return max(audios, key=lambda f: (f.get("source_preference") or 0, f.get("quality") or 0,
+                                      f.get("abr") or f.get("tbr") or 0), default=None)
+
+
 def build_video_options(info):
     """Lista de opciones de video (de mayor a menor resolución), como en MiniTool."""
     formats = info.get("formats") or []
@@ -1037,9 +1049,8 @@ def build_video_options(info):
     def best(lst):
         return max(lst, key=lambda f: (f.get("abr") or f.get("tbr") or 0), default=None)
 
-    a_any = best(audios)
-    a_m4a = best([a for a in audios if a.get("ext") == "m4a"]) or a_any
-    a_webm = best([a for a in audios if a.get("ext") == "webm"]) or a_any
+    a_any = best_audio(formats) or best(audios)
+    a_webm = best_audio([a for a in audios if a.get("ext") == "webm"]) or a_any
 
     groups = {}
     for f in formats:
@@ -1059,18 +1070,20 @@ def build_video_options(info):
         if progressive:
             sel, size, merge = f["format_id"], _fsize(f, dur), ext
         else:
-            a = a_m4a if ext == "mp4" else a_webm
-            sel = f"{f['format_id']}+{a['format_id']}" if a else f["format_id"]
+            a = a_any if ext == "mp4" else a_webm
+            if ext == "mp4":
+                sel = f"{f['format_id']}+ba/{f['format_id']}"
+                merge = "mp4"
+            else:
+                sel = f"{f['format_id']}+ba[ext=webm]/{f['format_id']}+ba/{f['format_id']}"
+                merge = "webm" if a and a.get("ext") == "webm" else "mkv"
             size = _fsize(f, dur) + (_fsize(a, dur) if a else 0)
-            compatible = a is None or (ext == "mp4" and a.get("ext") == "m4a") or \
-                (ext == "webm" and a.get("ext") == "webm")
-            merge = ext if compatible else "mkv"
         fps = f.get("fps")
         res = f"{f.get('width') or '?'}x{h}" + (f" {int(fps)}fps" if fps and fps > 30 else "")
         opts.append({
             "key": f"v{len(opts)}", "kind": "video", "name": merge, "res": res,
             "codec": short_codec(f.get("vcodec")), "size": size, "height": h,
-            "args": ["-f", sel, "--merge-output-format", merge],
+            "args": ["-f", sel, "--merge-output-format", merge] + (MP4_AUDIO if merge == "mp4" else []),
             "label": f"Video {merge.upper()} · {h}p",
         })
     return opts
@@ -1086,21 +1099,21 @@ def best_video_options(info, video_opts):
          "args": ["-f", "bv*+ba/b", "--merge-output-format", "mkv"], "label": "Máxima calidad · MKV"},
         {"key": "best_mp4", "kind": "video", "name": "Máxima calidad (MP4)", "res": res,
          "codec": "Auto", "size": 0,
-         "args": ["-f", "bv*+ba/b", "-S", "res,ext:mp4:m4a", "--merge-output-format", "mp4"],
+         "args": ["-f", "bv*+ba/b", "-S", "res,vext:mp4", "--merge-output-format", "mp4"] + MP4_AUDIO,
          "label": "Máxima calidad · MP4"},
     ]
 
 
 AUDIO_DL = [
+    ("orig", "original", "Igual a YouTube · sin conversión", ["-f", "ba/b", "-x"], "orig"),
     ("mp3_320", "mp3", "320 kbps", ["-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", "320K",
                                     "--embed-thumbnail"], 320),
     ("mp3_256", "mp3", "256 kbps", ["-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", "256K",
                                     "--embed-thumbnail"], 256),
     ("mp3_128", "mp3", "128 kbps", ["-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", "128K",
                                     "--embed-thumbnail"], 128),
-    ("m4a", "m4a", "Original (AAC)", ["-f", "ba[ext=m4a]/ba/b", "-x", "--audio-format", "m4a",
-                                      "--embed-thumbnail"], "m4a"),
-    ("opus", "opus", "Original (Opus)", ["-f", "ba[acodec=opus]/ba/b", "-x", "--audio-format", "opus"], "opus"),
+    ("m4a", "m4a", "AAC 256 kbps · compatible", ["-f", "ba/b", "-x", "--audio-format", "m4a",
+                                                 "--audio-quality", "256K", "--embed-thumbnail"], 256),
     ("wav", "wav", "Sin compresión", ["-f", "ba/b", "-x", "--audio-format", "wav"], 1411),
     ("flac", "flac", "Sin pérdida", ["-f", "ba/b", "-x", "--audio-format", "flac"], 850),
 ]
@@ -1109,18 +1122,20 @@ AUDIO_DL = [
 def build_audio_options(info=None):
     dur = (info or {}).get("duration") or 0
     formats = (info or {}).get("formats") or []
-    audios = [f for f in formats if f.get("vcodec") == "none" and f.get("acodec") not in (None, "none")]
     opts = []
     for key, name, quality, args, rate in AUDIO_DL:
         size = 0
         if isinstance(rate, int) and dur:
             size = rate * 1000 / 8 * dur
-        elif rate == "m4a":
-            cand = [a for a in audios if a.get("ext") == "m4a"]
-            size = _fsize(max(cand, key=lambda a: a.get("abr") or 0), dur) if cand else 0
-        elif rate == "opus":
-            cand = [a for a in audios if a.get("acodec") == "opus"]
-            size = _fsize(max(cand, key=lambda a: a.get("abr") or 0), dur) if cand else 0
+        elif rate == "orig":
+            b = best_audio(formats)
+            size = _fsize(b, dur) if b else 0
+            if b:
+                codec = (b.get("acodec") or "").split(".")[0].replace("mp4a", "aac").upper()
+                kb = int(b.get("abr") or b.get("tbr") or 0)
+                quality = f"{codec} {kb} kbps · igual a YouTube" if kb else quality
+        if key == "orig":
+            name = "Original (máxima calidad)"
         opts.append({"key": key, "kind": "audio", "name": name, "res": quality, "codec": "",
                      "size": size, "args": list(args), "label": f"Audio {name.upper()} · {quality}"})
     return opts
@@ -1131,12 +1146,12 @@ def generic_video_options():
         {"key": "best_mkv", "kind": "video", "name": "Máxima calidad", "res": "MKV · recomendado",
          "args": ["-f", "bv*+ba/b", "--merge-output-format", "mkv"], "label": "Máxima calidad · MKV"},
         {"key": "best_mp4", "kind": "video", "name": "Máxima calidad", "res": "MP4 · más compatible",
-         "args": ["-f", "bv*+ba/b", "-S", "res,ext:mp4:m4a", "--merge-output-format", "mp4"],
+         "args": ["-f", "bv*+ba/b", "-S", "res,vext:mp4", "--merge-output-format", "mp4"] + MP4_AUDIO,
          "label": "Máxima calidad · MP4"},
     ]
     for h in (1080, 720, 480, 360):
         opts.append({"key": f"h{h}", "kind": "video", "name": f"{h}p", "res": "MP4",
-                     "args": ["-f", "bv*+ba/b", "-S", f"res:{h},ext:mp4:m4a", "--merge-output-format", "mp4"],
+                     "args": ["-f", "bv*+ba/b", "-S", f"res:{h},vext:mp4", "--merge-output-format", "mp4"] + MP4_AUDIO,
                      "label": f"Video MP4 · {h}p"})
     return opts
 
