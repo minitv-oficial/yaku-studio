@@ -34,7 +34,7 @@ from tkinter import ttk, filedialog, messagebox
 #  Constantes y configuración
 # ════════════════════════════════════════════════════════════════════
 APP_NAME = "Yaku Studio"
-APP_VERSION = "2026.12.16.9"     # se compara con version.json en GitHub
+APP_VERSION = "2026.12.16.10"     # se compara con version.json en GitHub
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".yaku_studio.json")
 OLD_CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".video_studio.json")   # versión anterior
 IS_WIN = os.name == "nt"
@@ -4610,7 +4610,7 @@ input,textarea{width:100%;background:#2B2D34;color:#fff;border:1px solid #3A3D45
 textarea{height:84px;resize:none}
 button,.btn{display:block;width:100%;border:0;border-radius:11px;padding:14px;font-size:16px;font-weight:600;
  background:linear-gradient(135deg,#FF2D87,#7B2FF7);color:#fff;margin-top:10px;text-align:center;text-decoration:none}
-button.sec{background:#2B2D34;border:1px solid #3A3D45}
+button.sec,a.btn.sec{background:#2B2D34;border:1px solid #3A3D45}
 button:disabled{opacity:.5}
 .err{color:#F87171;font-size:14px;margin-top:8px;white-space:pre-wrap}
 .muted{color:#9AA0A8;font-size:13px}
@@ -4689,10 +4689,18 @@ function drawOpts(){
     d.querySelector('b').textContent=o.label;d.querySelector('span').textContent=o.detail;
     d.onclick=()=>{sel=o.key;drawOpts();};$('opts').appendChild(d);});
 }
+function lsGet(k){try{return JSON.parse(localStorage.getItem(k)||'[]');}catch(e){return [];}}
+function lsAdd(k,v){const a=lsGet(k);if(a.indexOf(v)<0){a.push(v);while(a.length>200)a.shift();
+  try{localStorage.setItem(k,JSON.stringify(a));}catch(e){}}}
+function autoSave(j){                 /* guarda solo en el celular, sin tocar nada */
+  lsAdd('ydone',j.id);
+  const a=document.createElement('a');a.href=j.file;a.setAttribute('download','');a.style.display='none';
+  document.body.appendChild(a);a.click();a.remove();setTimeout(poll,4000);
+}
 async function download(){
   if(!cur)return; $('bdl').disabled=true;
   try{const j=await api('/api/download',{id:cur.id,key:sel}); if(j.error)alert(j.error);
-    else{$('res').classList.add('hide');$('url').value='';poll();}}catch(e){}
+    else{lsAdd('ymine',j.id);$('res').classList.add('hide');$('url').value='';poll();}}catch(e){}
   $('bdl').disabled=false;
 }
 async function poll(){
@@ -4704,8 +4712,13 @@ async function poll(){
       const st=j.state==='done'?'<span class="ok">✔ Listo '+j.size+'</span>':(j.state==='error'?'<span class="bad">✘ Error</span>':j.status);
       d.innerHTML='<b></b><div class="muted"></div>'+(j.state==='running'||j.state==='queued'?'<div class="bar"><i style="width:'+j.percent+'%"></i></div>':'')+'<div class="muted st"></div>';
       d.querySelector('b').textContent=j.title;d.querySelector('.muted').textContent=j.label;d.querySelector('.st').innerHTML=st;
-      if(j.file){const a=document.createElement('a');a.className='btn';a.href=j.file;a.textContent=j.saved?'⬇ Guardar otra vez':'⬇ Guardar en el celular';a.setAttribute('download','');a.onclick=()=>setTimeout(poll,4000);d.appendChild(a);
-        if(j.temp){const n=document.createElement('div');n.className='muted';n.style.marginTop='6px';n.textContent=j.saved?'Se borrará de la PC en unos minutos.':'Solo se guarda en tu celular (la PC lo borra después).';d.appendChild(n);}}
+      if(j.file){const mine=lsGet('ymine').indexOf(j.id)>=0, auto=mine&&lsGet('ydone').indexOf(j.id)<0;
+        if(auto)autoSave(j);
+        const n=document.createElement('div');n.className='ok';n.style.marginTop='6px';
+        n.textContent=(auto||(!j.saved&&mine))?'⬇ Guardándose en tu celular…':(j.saved?'✔ Guardado en tu celular (carpeta Descargas)':'');
+        if(n.textContent)d.appendChild(n);
+        const a=document.createElement('a');a.className='btn sec';a.href=j.file;a.textContent=j.saved||mine?'Guardar otra vez':'⬇ Guardar en el celular';a.setAttribute('download','');a.onclick=()=>setTimeout(poll,4000);d.appendChild(a);
+        if(j.temp&&j.saved){const m=document.createElement('div');m.className='muted';m.style.marginTop='6px';m.textContent='La PC lo borrará en unos minutos.';d.appendChild(m);}}
       else if(j.state==='done'&&j.playlist){const p=document.createElement('div');p.className='muted';p.textContent='Guardada en la PC (carpeta de la lista).';d.appendChild(p);}
       box.appendChild(d);});}
     if(js.some(j=>j.state==='running'||j.state==='queued'))timer=setTimeout(poll,1500);
