@@ -34,7 +34,7 @@ from tkinter import ttk, filedialog, messagebox
 #  Constantes y configuración
 # ════════════════════════════════════════════════════════════════════
 APP_NAME = "Yaku Studio"
-APP_VERSION = "2026.12.16.12"     # se compara con version.json en GitHub
+APP_VERSION = "2026.12.16.13"     # se compara con version.json en GitHub
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".yaku_studio.json")
 OLD_CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".video_studio.json")   # versión anterior
 IS_WIN = os.name == "nt"
@@ -4927,7 +4927,6 @@ class App:
         self.instance_sock = None
         self.hidden = "--tray" in sys.argv
         self._pending_update = None
-        self._told_tray = False
         self.tray = TrayIcon(lambda: self.ui(self.show_window), lambda: self.ui(self.quit_from_tray))
         if not self.tray.start() and self.hidden:
             self.hidden = False
@@ -4990,13 +4989,8 @@ class App:
 
     def close_window(self):
         if self.tray.ok and self.cfg.get("tray_close", True):
-            self.root.withdraw()
+            self.root.withdraw()             # sin avisos: queda en silencio junto al reloj
             self.hidden = True
-            if not self._told_tray:
-                self._told_tray = True
-                self.tray.balloon(APP_NAME + " sigue funcionando",
-                                  "Está aquí junto al reloj (flechita ^). Para cerrarlo del todo: "
-                                  "clic derecho en el logo → Salir.")
         else:
             self.quit()
 

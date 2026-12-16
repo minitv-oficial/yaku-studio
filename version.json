@@ -1,6 +1,6 @@
 {
-  "version": "2026.12.16.12",
+  "version": "2026.12.16.13",
   "file": "yaku_studio.pyw",
-  "sha256": "68cbaebd5932741227885f97751ad0e579033fe9e1d1a7e7c439253ba6f0fcaf",
-  "notes": "• Los videos pedidos desde el celular se borran de la PC unos 3 minutos después de guardarse completos en el celular (antes 15).\n• El celular ya no pide el PIN cada vez.\n• Lo que descargas desde el celular se guarda solo en el celular."
+  "sha256": "7578ba0aa275759cdcb811cda6bf9658e540e78aee5b8303beb2f5c845f0f527",
+  "notes": "• Al cerrar con la X ya no sale el aviso «sigue funcionando»: queda en silencio junto al reloj.\n• Los videos pedidos desde el celular se borran de la PC unos 3 minutos después de guardarse en el celular.\n• El celular ya no pide el PIN cada vez."
 }
