@@ -1,8 +1,18 @@
 # Yaku Studio
 
-Programa para Windows para **descargar**, **convertir** y **editar** videos (usa yt-dlp y ffmpeg).
+Programa para Windows 10/11 (64 bits) para **descargar**, **convertir** y **editar** videos.
+
+## ⬇ Descargar
+
+**[Descargar el instalador (YakuStudio-setup.exe)](https://github.com/minitv-oficial/yaku-studio/releases/latest)**
+
+1. Abre el enlace y, en **Assets**, pulsa `YakuStudio-setup.exe`.
+2. Ábrelo. Si Windows muestra "Windows protegió su PC", pulsa **Más información → Ejecutar de todas formas**.
+3. Sigue los pasos. No hace falta instalar nada más: todo va incluido.
+
+El programa se actualiza solo: al abrirlo avisa cuando hay una versión nueva.
+
+## Para el creador
 
 - `yaku_studio.pyw` — el programa.
-- `version.json` — la versión publicada. Cada copia instalada de Yaku Studio lo revisa al abrirse y se actualiza sola.
-
-Para publicar una versión nueva: subir `yaku_studio.pyw` con un `APP_VERSION` mayor y actualizar `version.json` (versión y sha256).
+- `version.json` — la versión publicada. Cada copia instalada lo revisa al abrirse y se actualiza sola.
