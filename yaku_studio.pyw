@@ -34,7 +34,7 @@ from tkinter import ttk, filedialog, messagebox
 #  Constantes y configuración
 # ════════════════════════════════════════════════════════════════════
 APP_NAME = "Yaku Studio"
-APP_VERSION = "2026.12.16.13"     # se compara con version.json en GitHub
+APP_VERSION = "2026.12.16.14"     # se compara con version.json en GitHub
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".yaku_studio.json")
 OLD_CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".video_studio.json")   # versión anterior
 IS_WIN = os.name == "nt"
@@ -5593,17 +5593,33 @@ def main():
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("YakuStudio.App")
         except Exception:  # noqa
             pass
-    inst = claim_instance()
-    if inst is False:
-        return                                   # ya estaba abierto: lo mostramos y salimos
-    root = tk.Tk()
-    if "--tray" in sys.argv:
-        root.withdraw()                          # arranque con Windows: directo junto al reloj
-    app = App(root)
-    if inst:
-        app.instance_sock = inst
-        listen_instance(inst, lambda: app.ui(app.show_window))
-    root.mainloop()
+    try:
+        inst = claim_instance()
+        if inst is False:
+            return                               # ya estaba abierto: lo mostramos y salimos
+        root = tk.Tk()
+        if "--tray" in sys.argv:
+            root.withdraw()                      # arranque con Windows: directo junto al reloj
+        app = App(root)
+        if inst:
+            app.instance_sock = inst
+            listen_instance(inst, lambda: app.ui(app.show_window))
+        root.mainloop()
+    except BaseException:
+        write_crash_log()
+        raise
+
+
+def write_crash_log():
+    """Si el programa no puede abrir, deja el motivo en «error.txt» para poder arreglarlo."""
+    try:
+        import traceback
+        os.makedirs(UPDATE_DIR, exist_ok=True)
+        with open(os.path.join(os.path.dirname(UPDATE_DIR), "error.txt"), "w", encoding="utf-8") as f:
+            f.write(f"{APP_NAME} {APP_VERSION}  ·  {time.strftime('%d/%m/%Y %H:%M')}\n"
+                    f"exe: {sys.executable}  frozen: {FROZEN}\n\n" + traceback.format_exc())
+    except Exception:  # noqa
+        pass
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 {
-  "version": "2026.12.16.13",
+  "version": "2026.12.16.14",
   "file": "yaku_studio.pyw",
-  "sha256": "7578ba0aa275759cdcb811cda6bf9658e540e78aee5b8303beb2f5c845f0f527",
-  "notes": "• Al cerrar con la X ya no sale el aviso «sigue funcionando»: queda en silencio junto al reloj.\n• Los videos pedidos desde el celular se borran de la PC unos 3 minutos después de guardarse en el celular.\n• El celular ya no pide el PIN cada vez."
+  "sha256": "d7362383b5438e4d2baf7a264619228e7b008dca3c42164da45832b7a29521d6",
+  "notes": "• Si el programa no puede abrir, deja el motivo en «error.txt» para poder arreglarlo.\n• Al cerrar con la X ya no sale ningún aviso.\n• Los videos pedidos desde el celular se borran de la PC unos 3 minutos después de guardarse en el celular."
 }
