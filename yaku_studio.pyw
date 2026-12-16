@@ -34,7 +34,7 @@ from tkinter import ttk, filedialog, messagebox
 #  Constantes y configuración
 # ════════════════════════════════════════════════════════════════════
 APP_NAME = "Yaku Studio"
-APP_VERSION = "2026.12.16.8"     # se compara con version.json en GitHub
+APP_VERSION = "2026.12.16.9"     # se compara con version.json en GitHub
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".yaku_studio.json")
 OLD_CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".video_studio.json")   # versión anterior
 IS_WIN = os.name == "nt"
@@ -317,6 +317,7 @@ DEFAULT_CFG = {
     "mobile_pin": "",
     "mobile_keep_copy": False,  # False = lo que se pide desde el celular no se queda en la PC
     "mobile_https_url": "",     # dirección https de Tailscale (app instalable)
+    "tray_close": True,         # la X lo deja funcionando junto al reloj (Windows)
     "gpu": True,
     "recent": [],
 }
@@ -3452,6 +3453,25 @@ class SettingsPage(tk.Frame):
                          (time.strftime("%d/%m/%Y", time.localtime(last)) if last else "todavía ninguna"),
                  font=(FONT, fs(9)), bg=C_CARD, fg=C_MUTED, anchor="w").pack(fill="x", pady=(6, 0))
 
+        if IS_WIN:
+            c = self.card(root, "Segundo plano")
+            tk.Label(c, text="Yaku Studio puede quedarse funcionando junto al reloj de Windows (en la flechita ^), "
+                             "listo para recibir descargas desde el celular. Gasta muy poco mientras espera.",
+                     font=(FONT, fs(9)), bg=C_CARD, fg=C_MUTED, anchor="w", justify="left",
+                     wraplength=app.px(640)).pack(fill="x")
+            rr = tk.Frame(c, bg=C_CARD)
+            rr.pack(fill="x", pady=(8, 0))
+            Toggle(rr, get_autostart(), self.set_autostart).pack(side="left")
+            tk.Label(rr, text="Abrir Yaku Studio al encender la PC (empieza oculto junto al reloj)",
+                     font=(FONT, fs(10)), bg=C_CARD, fg=C_TEXT).pack(side="left", padx=10)
+            rr = tk.Frame(c, bg=C_CARD)
+            rr.pack(fill="x", pady=(8, 0))
+            Toggle(rr, app.cfg.get("tray_close", True), lambda v: self.set_cfg("tray_close", v)).pack(side="left")
+            tk.Label(rr, text="Al cerrar con la X, seguir funcionando junto al reloj",
+                     font=(FONT, fs(10)), bg=C_CARD, fg=C_TEXT).pack(side="left", padx=10)
+            self.lbl_auto = tk.Label(c, text="", font=(FONT, fs(9)), bg=C_CARD, fg=C_MUTED, anchor="w")
+            self.lbl_auto.pack(fill="x", pady=(6, 0))
+
         c = self.card(root, "Herramientas")
         self.lbl_tools = tk.Label(c, text="Comprobando…", font=("Consolas", fs(9)), bg=C_CARD, fg=C_TEXT,
                                   anchor="w", justify="left")
@@ -3486,6 +3506,12 @@ class SettingsPage(tk.Frame):
             else:
                 self.lbl_upd.configure(text="✔ Ya tienes la última versión", fg=C_OK)
         self.app.check_updates_now(result)
+
+    def set_autostart(self, on):
+        ok = set_autostart(on)
+        self.lbl_auto.configure(text=("Listo: se abrirá solo al encender la PC." if on else
+                                      "Ya no se abrirá solo al encender la PC.") if ok else
+                                "Windows no permitió cambiar esta opción.", fg=C_MUTED if ok else C_ERR)
 
     def set_cfg(self, key, val):
         self.app.cfg[key] = val
@@ -3865,13 +3891,13 @@ def download_update(meta):
 def restart_program():
     """Abre de nuevo el programa (ya actualizado)."""
     if FROZEN:
-        subprocess.Popen([sys.executable], close_fds=True)
+        subprocess.Popen([sys.executable, "--restart"], close_fds=True)
     else:
         exe = sys.executable
         if IS_WIN and os.path.basename(exe).lower() == "python.exe":
             w = os.path.join(os.path.dirname(exe), "pythonw.exe")
             exe = w if os.path.exists(w) else exe
-        subprocess.Popen([exe, os.path.abspath(__file__)], close_fds=True)
+        subprocess.Popen([exe, os.path.abspath(__file__), "--restart"], close_fds=True)
 
 
 def run_downloaded_update():
@@ -4443,6 +4469,8 @@ def make_mobile_handler(base):
             if path == "/manifest.json":
                 return self._send(200, {"name": APP_NAME, "short_name": "Yaku", "id": "/", "scope": "/",
                                         "start_url": "/", "display": "standalone", "orientation": "portrait",
+                                        "share_target": {"action": "/", "method": "GET", "enctype": "application/x-www-form-urlencoded",
+                                                         "params": {"title": "title", "text": "text", "url": "url"}},
                                         "background_color": "#16171B", "theme_color": "#16171B",
                                         "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png",
                                                    "purpose": "any"},
@@ -4625,8 +4653,13 @@ async function api(p, body){
   return r.json();
 }
 function show(w){$('login').classList.toggle('hide',w!=='login');$('app').classList.toggle('hide',w!=='app');}
+(function(){const q=new URLSearchParams(location.search);
+  const m=[q.get('url'),q.get('text'),q.get('title')].join(' ').match(/https?:\/\/[^\s"'<>]+/);
+  if(m){try{sessionStorage.setItem('yshare',m[0]);}catch(e){} history.replaceState(null,'','/');}})();
 async function start(){
-  try{const i=await api('/api/info');$('pc').textContent='Conectado a '+i.pc;show('app');poll();}catch(e){}
+  try{const i=await api('/api/info');$('pc').textContent='Conectado a '+i.pc;show('app');poll();
+    let sh=null;try{sh=sessionStorage.getItem('yshare');sessionStorage.removeItem('yshare');}catch(e){}
+    if(sh){$('url').value=sh;analyze();}}catch(e){}
   if(navigator.clipboard&&navigator.clipboard.readText)$('bpaste').classList.remove('hide');
 }
 async function login(){
@@ -4870,6 +4903,16 @@ class App:
         self.mobile = MobileServer(self)
         if self.cfg.get("mobile_enabled"):
             self.mobile.start()
+        self.instance_sock = None
+        self.hidden = "--tray" in sys.argv
+        self._pending_update = None
+        self._told_tray = False
+        self.tray = TrayIcon(lambda: self.ui(self.show_window), lambda: self.ui(self.quit_from_tray))
+        if not self.tray.start() and self.hidden:
+            self.hidden = False
+            root.deiconify()
+        if get_autostart():
+            set_autostart(True)                  # por si el programa cambió de carpeta
 
         root.title(APP_NAME)
         root.geometry(f"{self.px(1180)}x{self.px(760)}")
@@ -4877,7 +4920,7 @@ class App:
         self._icon()
         self.build_ui()
         root.bind_all("<MouseWheel>", self._wheel)
-        root.protocol("WM_DELETE_WINDOW", self.quit)
+        root.protocol("WM_DELETE_WINDOW", self.close_window)
         add_context_menu(root)
         enable_file_drop(root, lambda files: self.ui(self.on_drop, files))
         root.after(150, lambda: dark_titlebar(root, self.theme == "oscuro"))
@@ -4891,11 +4934,60 @@ class App:
                 try:
                     meta = check_update()
                     if meta:
-                        self.ui(UpdateDialog, self, meta)
+                        self.ui(self.offer_update, meta)
                 except Exception:  # noqa
                     pass                       # sin internet o GitHub no responde: se intenta otro día
             auto_update_ytdlp(self.cfg)
         threading.Thread(target=work, daemon=True).start()
+
+    def offer_update(self, meta):
+        if self.hidden:
+            self._pending_update = meta
+            self.tray.balloon("Actualización disponible",
+                              f"Versión {meta.get('version')}. Abre Yaku Studio para instalarla.")
+        else:
+            UpdateDialog(self, meta)
+
+    # ── segundo plano ──
+    def show_window(self):
+        r = self.root
+        r.deiconify()
+        if r.state() == "iconic":
+            r.state("normal")
+        r.lift()
+        try:
+            r.attributes("-topmost", True)
+            r.after(300, lambda: r.attributes("-topmost", False))
+            r.focus_force()
+        except tk.TclError:
+            pass
+        r.after(80, lambda: dark_titlebar(r, self.theme == "oscuro"))
+        self.hidden = False
+        if self._pending_update:
+            meta, self._pending_update = self._pending_update, None
+            r.after(400, lambda: UpdateDialog(self, meta))
+
+    def close_window(self):
+        if self.tray.ok and self.cfg.get("tray_close", True):
+            self.root.withdraw()
+            self.hidden = True
+            if not self._told_tray:
+                self._told_tray = True
+                self.tray.balloon(APP_NAME + " sigue funcionando",
+                                  "Está aquí junto al reloj (flechita ^). Para cerrarlo del todo: "
+                                  "clic derecho en el logo → Salir.")
+        else:
+            self.quit()
+
+    def quit_from_tray(self):
+        if self.busy():
+            self.show_window()
+        self.quit()
+
+    def _release(self):
+        self.tray.stop()
+        release_instance(self.instance_sock)
+        self.instance_sock = None
 
     def check_updates_now(self, on_result):
         def work():
@@ -4913,6 +5005,7 @@ class App:
         self.alarm.stop()
         self.mobile.stop()
         save_cfg(self.cfg)
+        self._release()
         try:
             restart_program()
         finally:
@@ -5212,7 +5305,261 @@ class App:
         self.alarm.stop()
         self.mobile.stop()
         save_cfg(self.cfg)
+        self._release()
         self.root.destroy()
+
+
+# ───────────────────────── segundo plano (junto al reloj) ─────────────────────────
+INSTANCE_PORT = 47651
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def claim_instance():
+    """Evita abrir dos Yaku Studio a la vez. Devuelve el socket si somos el primero,
+    False si ya había uno abierto (y le pedimos que se muestre), None si no se pudo comprobar."""
+    restarting = "--restart" in sys.argv
+    for _ in range(40 if restarting else 1):       # al reiniciar, esperar a que se cierre la copia anterior
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            if IS_WIN:
+                s.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_EXCLUSIVEADDRUSE", -5), 1)
+            s.bind(("127.0.0.1", INSTANCE_PORT))
+            s.listen(4)
+            return s
+        except OSError:
+            s.close()
+            if restarting:
+                time.sleep(0.25)
+    if restarting:
+        return None                                  # no se liberó: abrir igual
+    try:
+        c = socket.create_connection(("127.0.0.1", INSTANCE_PORT), timeout=2)
+        c.sendall(b"tray" if "--tray" in sys.argv else b"show")
+        c.close()
+        return False
+    except OSError:
+        return None
+
+
+def release_instance(sock):
+    if not sock:
+        return
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    try:
+        sock.close()
+    except OSError:
+        pass
+
+
+def listen_instance(sock, on_show):
+    def loop():
+        while True:
+            try:
+                c, _ = sock.accept()
+            except OSError:
+                return
+            try:
+                c.settimeout(2)
+                if c.recv(16).startswith(b"show"):
+                    on_show()
+            except OSError:
+                pass
+            finally:
+                c.close()
+    threading.Thread(target=loop, daemon=True).start()
+
+
+def autostart_command():
+    if FROZEN:
+        return f'"{sys.executable}" --tray'
+    exe = sys.executable
+    if IS_WIN and os.path.basename(exe).lower() == "python.exe":
+        w = os.path.join(os.path.dirname(exe), "pythonw.exe")
+        exe = w if os.path.exists(w) else exe
+    return f'"{exe}" "{os.path.abspath(__file__)}" --tray'
+
+
+def get_autostart():
+    if not IS_WIN:
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            winreg.QueryValueEx(k, APP_NAME)
+        return True
+    except OSError:
+        return False
+
+
+def set_autostart(on):
+    if not IS_WIN:
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+            if on:
+                winreg.SetValueEx(k, APP_NAME, 0, winreg.REG_SZ, autostart_command())
+            else:
+                try:
+                    winreg.DeleteValue(k, APP_NAME)
+                except FileNotFoundError:
+                    pass
+        return True
+    except OSError:
+        return False
+
+
+class TrayIcon:
+    """Ícono de Yaku Studio junto al reloj de Windows (sin librerías extra)."""
+    WM_TRAY = 0x8000 + 0x51
+
+    def __init__(self, on_open, on_quit):
+        self.on_open, self.on_quit = on_open, on_quit
+        self.ok = False
+        self.hwnd = None
+
+    def start(self):
+        if not IS_WIN:
+            return False
+        try:
+            self._setup()
+            self.ok = bool(self._notify(0, 0x1 | 0x2 | 0x4))       # NIM_ADD: mensaje, ícono, texto
+        except Exception:  # noqa
+            self.ok = False
+        return self.ok
+
+    def _setup(self):
+        import ctypes
+        from ctypes import wintypes
+        self.ct, self.wt = ctypes, wintypes
+        u, k = ctypes.windll.user32, ctypes.windll.kernel32
+        self.u = u
+        LRESULT = ctypes.c_ssize_t
+        WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+
+        class WNDCLASSW(ctypes.Structure):
+            _fields_ = [("style", wintypes.UINT), ("lpfnWndProc", WNDPROC), ("cbClsExtra", ctypes.c_int),
+                        ("cbWndExtra", ctypes.c_int), ("hInstance", wintypes.HINSTANCE), ("hIcon", wintypes.HICON),
+                        ("hCursor", wintypes.HANDLE), ("hbrBackground", wintypes.HBRUSH),
+                        ("lpszMenuName", wintypes.LPCWSTR), ("lpszClassName", wintypes.LPCWSTR)]
+
+        class NOTIFYICONDATAW(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("hWnd", wintypes.HWND), ("uID", wintypes.UINT),
+                        ("uFlags", wintypes.UINT), ("uCallbackMessage", wintypes.UINT), ("hIcon", wintypes.HICON),
+                        ("szTip", ctypes.c_wchar * 128), ("dwState", wintypes.DWORD),
+                        ("dwStateMask", wintypes.DWORD), ("szInfo", ctypes.c_wchar * 256),
+                        ("uVersion", wintypes.UINT), ("szInfoTitle", ctypes.c_wchar * 64),
+                        ("dwInfoFlags", wintypes.DWORD), ("guidItem", ctypes.c_byte * 16),
+                        ("hBalloonIcon", wintypes.HICON)]
+        self.NID = NOTIFYICONDATAW
+        u.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        u.DefWindowProcW.restype = LRESULT
+        u.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+                                      ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.HWND,
+                                      wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID]
+        u.CreateWindowExW.restype = wintypes.HWND
+        u.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int,
+                                 wintypes.UINT]
+        u.LoadImageW.restype = wintypes.HANDLE
+        u.CreatePopupMenu.restype = wintypes.HMENU
+        u.AppendMenuW.argtypes = [wintypes.HMENU, wintypes.UINT, ctypes.c_size_t, wintypes.LPCWSTR]
+        u.TrackPopupMenu.argtypes = [wintypes.HMENU, wintypes.UINT, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                     wintypes.HWND, wintypes.LPVOID]
+        u.DestroyMenu.argtypes = [wintypes.HMENU]
+        u.SetForegroundWindow.argtypes = [wintypes.HWND]
+        u.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        u.DestroyWindow.argtypes = [wintypes.HWND]
+        k.GetModuleHandleW.restype = wintypes.HMODULE
+        ctypes.windll.shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
+        self.taskbar_created = u.RegisterWindowMessageW("TaskbarCreated")
+
+        def proc(h, msg, wp, lp):
+            try:
+                if msg == self.WM_TRAY:
+                    ev = lp & 0xFFFF
+                    if ev in (0x0202, 0x0203):                 # clic izquierdo / doble clic
+                        self.on_open()
+                    elif ev == 0x0205:                         # clic derecho
+                        self._menu()
+                    return 0
+                if msg == self.taskbar_created and self.ok:   # el Explorador se reinició
+                    self._notify(0, 0x1 | 0x2 | 0x4)
+            except Exception:  # noqa
+                pass
+            return u.DefWindowProcW(h, msg, wp, lp)
+        self._proc = WNDPROC(proc)                              # mantener la referencia viva
+        hinst = k.GetModuleHandleW(None)
+        wc = WNDCLASSW()
+        wc.lpfnWndProc = self._proc
+        wc.hInstance = hinst
+        wc.lpszClassName = "YakuStudioTray"
+        u.RegisterClassW(ctypes.byref(wc))
+        self.hwnd = u.CreateWindowExW(0, "YakuStudioTray", "Yaku Studio", 0, 0, 0, 0, 0, None, None, hinst, None)
+        if not self.hwnd:
+            raise OSError("sin ventana")
+        self.hicon = self._load_icon()
+
+    def _load_icon(self):
+        size = self.u.GetSystemMetrics(49) or 16                  # SM_CXSMICON
+        ico = os.path.join(APP_DIR, "icon.ico")
+        if not os.path.exists(ico):
+            png = base64.b64decode(ICON_PNG)
+            ico = os.path.join(tempfile.gettempdir(), "yaku_studio_tray.ico")
+            with open(ico, "wb") as f:
+                f.write(struct.pack("<HHH", 0, 1, 1) + struct.pack("<BBBBHHII", 0, 0, 0, 0, 1, 32, len(png), 22) + png)
+        return self.u.LoadImageW(None, ico, 1, size, size, 0x10)  # IMAGE_ICON, LR_LOADFROMFILE
+
+    def _notify(self, action, flags, title="", text=""):
+        n = self.NID()
+        n.cbSize = self.ct.sizeof(self.NID)
+        n.hWnd, n.uID, n.uFlags = self.hwnd, 1, flags
+        n.uCallbackMessage = self.WM_TRAY
+        n.hIcon = self.hicon
+        n.szTip = APP_NAME + " · clic para abrir"
+        if flags & 0x10:
+            n.szInfoTitle, n.szInfo, n.dwInfoFlags = title[:63], text[:255], 0x4   # NIIF_USER (logo)
+        return self.ct.windll.shell32.Shell_NotifyIconW(action, self.ct.byref(n))
+
+    def balloon(self, title, text):
+        if self.ok:
+            try:
+                self._notify(1, 0x10, title, text)                 # NIM_MODIFY + NIF_INFO
+            except Exception:  # noqa
+                pass
+
+    def _menu(self):
+        u, wt = self.u, self.wt
+        hm = u.CreatePopupMenu()
+        u.AppendMenuW(hm, 0, 1, "Abrir Yaku Studio")
+        u.AppendMenuW(hm, 0x800, 0, None)
+        u.AppendMenuW(hm, 0, 2, "Salir de Yaku Studio")
+        pt = wt.POINT()
+        u.GetCursorPos(self.ct.byref(pt))
+        u.SetForegroundWindow(self.hwnd)
+        cmd = u.TrackPopupMenu(hm, 0x0100 | 0x0002 | 0x0020, pt.x, pt.y, 0, self.hwnd, None)
+        u.PostMessageW(self.hwnd, 0, 0, 0)
+        u.DestroyMenu(hm)
+        if cmd == 1:
+            self.on_open()
+        elif cmd == 2:
+            self.on_quit()
+
+    def stop(self):
+        if self.ok:
+            try:
+                self._notify(2, 0)                                  # NIM_DELETE
+            except Exception:  # noqa
+                pass
+            self.ok = False
+        if self.hwnd:
+            try:
+                self.u.DestroyWindow(self.hwnd)
+            except Exception:  # noqa
+                pass
+            self.hwnd = None
 
 
 def main():
@@ -5230,8 +5577,16 @@ def main():
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("YakuStudio.App")
         except Exception:  # noqa
             pass
+    inst = claim_instance()
+    if inst is False:
+        return                                   # ya estaba abierto: lo mostramos y salimos
     root = tk.Tk()
-    App(root)
+    if "--tray" in sys.argv:
+        root.withdraw()                          # arranque con Windows: directo junto al reloj
+    app = App(root)
+    if inst:
+        app.instance_sock = inst
+        listen_instance(inst, lambda: app.ui(app.show_window))
     root.mainloop()
 
 
