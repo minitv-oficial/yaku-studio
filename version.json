@@ -1,6 +1,6 @@
 {
-  "version": "2026.12.16.6",
+  "version": "2026.12.16.7",
   "file": "yaku_studio.pyw",
-  "sha256": "6ba4aeae4271e254a3e5d0b6c896373468ed636d42dd18d8b8c95c4ab1633561",
-  "notes": "• Modo celular: los videos que pides desde el celular ahora quedan SOLO en el celular. La PC los guarda de forma temporal y los borra sola 15 minutos después de que los guardas en el teléfono (o a las 24 horas si no los guardas).\n• Si quieres conservar también una copia en la PC, actívalo en la ventana «Usar desde el celular».\n• Elige bien la red de casa y tiene botón «Permitir en el firewall»."
+  "sha256": "ff717675047d513e789b231dccd444f7ed324e96224da06e93d222b6d16477d4",
+  "notes": "• NUEVO: App instalable en el celular. En «Usar desde el celular» pulsa «Activar app (https)»: se crea una dirección segura con Tailscale y el celular puede instalar Yaku Studio como una app (pantalla completa, botón Pegar, en casa y fuera de casa).\n• Lo que pides desde el celular queda solo en el celular (la PC lo borra después)."
 }
