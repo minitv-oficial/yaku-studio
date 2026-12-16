@@ -1,0 +1,6 @@
+{
+  "version": "2026.12.16.1",
+  "file": "yaku_studio.pyw",
+  "sha256": "22fb13e95deb765de7f5b71210a3082b57436497da4b6c5665b4c4c4939b7f0b",
+  "notes": "• Subtítulos quemados en Convertir video (pistas internas o archivos .srt/.vtt/.ass, con estilo de letra).\n• Descargas más rápidas (no se analiza el video dos veces y se bajan 4 partes a la vez).\n• Actualización automática del programa y de yt-dlp."
+}
