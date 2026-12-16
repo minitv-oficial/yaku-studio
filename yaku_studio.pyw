@@ -12,6 +12,8 @@ import os
 import re
 import sys
 import json
+import base64
+import socket
 import hashlib
 import math
 import wave
@@ -32,7 +34,7 @@ from tkinter import ttk, filedialog, messagebox
 #  Constantes y configuración
 # ════════════════════════════════════════════════════════════════════
 APP_NAME = "Yaku Studio"
-APP_VERSION = "2026.12.16.3"     # se compara con version.json en GitHub
+APP_VERSION = "2026.12.16.4"     # se compara con version.json en GitHub
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".yaku_studio.json")
 OLD_CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".video_studio.json")   # versión anterior
 IS_WIN = os.name == "nt"
@@ -304,6 +306,9 @@ DEFAULT_CFG = {
     "auto_update": True,        # buscar versiones nuevas del programa al abrirlo
     "auto_ytdlp": True,         # actualizar yt-dlp solo, una vez por semana
     "ytdlp_last_update": 0,
+    "mobile_enabled": False,    # modo celular (página web para el celular)
+    "mobile_port": 8765,
+    "mobile_pin": "",
     "gpu": True,
     "recent": [],
 }
@@ -1798,6 +1803,7 @@ class DownloadPage(tk.Frame):
         top = tk.Frame(self, bg=C_BG)
         top.pack(fill="x", padx=24, pady=(18, 10))
         FlatButton(top, "＋  Pegar URL", self.open_paste, bold=True, padx=16, pady=7).pack(side="left")
+        FlatButton(top, "▣  Usar desde el celular", app.open_mobile, padx=14, pady=7).pack(side="left", padx=10)
         self.seg = Segmented(top, ["Descargando", "Completados"], self.switch)
         self.seg.pack(side="right")
         hsep(self).pack(fill="x", padx=24)
@@ -3400,6 +3406,14 @@ class SettingsPage(tk.Frame):
         self.lbl_gpu = tk.Label(c, text="", font=(FONT, fs(9)), bg=C_CARD, fg=C_MUTED, anchor="w")
         self.lbl_gpu.pack(fill="x", pady=(4, 0))
 
+        c = self.card(root, "Usar desde el celular")
+        rm = tk.Frame(c, bg=C_CARD)
+        rm.pack(fill="x")
+        tk.Label(rm, text=("Activado" if app.mobile.running else "Desactivado") +
+                 " · el celular pega el enlace y esta PC descarga", font=(FONT, fs(10)), bg=C_CARD,
+                 fg=C_TEXT).pack(side="left")
+        FlatButton(rm, "Abrir / ver código QR", app.open_mobile, kind="outline", padx=12, pady=4).pack(side="right")
+
         c = self.card(root, "Actualizaciones")
         tk.Label(c, text=f"{APP_NAME}  ·  versión {APP_VERSION}", font=(FONT_SB, fs(10)), bg=C_CARD, fg=C_TEXT,
                  anchor="w").pack(fill="x")
@@ -3932,6 +3946,644 @@ class UpdateDialog(BaseDialog):
         self.app.root.after(700, self.app.restart)
 
 
+# ════════════════════════════════════════════════════════════════════
+#  CÓDIGO QR (generador propio, sin librerías; corrección de errores M)
+# ════════════════════════════════════════════════════════════════════
+_QR_ECC_M = [-1, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26]     # códigos de corrección por bloque (v1-10)
+_QR_BLK_M = [-1, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5]               # número de bloques (v1-10)
+
+
+def _qr_raw_modules(ver):
+    r = (16 * ver + 128) * ver + 64
+    if ver >= 2:
+        n = ver // 7 + 2
+        r -= (25 * n - 10) * n - 55
+        if ver >= 7:
+            r -= 36
+    return r
+
+
+def _qr_data_codewords(ver):
+    return _qr_raw_modules(ver) // 8 - _QR_ECC_M[ver] * _QR_BLK_M[ver]
+
+
+def _rs_mul(x, y):
+    z = 0
+    for i in reversed(range(8)):
+        z = (z << 1) ^ ((z >> 7) * 0x11D)
+        z ^= ((y >> i) & 1) * x
+    return z
+
+
+def _rs_divisor(degree):
+    res = [0] * (degree - 1) + [1]
+    root = 1
+    for _ in range(degree):
+        for j in range(degree):
+            res[j] = _rs_mul(res[j], root)
+            if j + 1 < degree:
+                res[j] ^= res[j + 1]
+        root = _rs_mul(root, 0x02)
+    return res
+
+
+def _rs_remainder(data, divisor):
+    res = [0] * len(divisor)
+    for b in data:
+        factor = b ^ res.pop(0)
+        res.append(0)
+        for i, coef in enumerate(divisor):
+            res[i] ^= _rs_mul(coef, factor)
+    return res
+
+
+def qr_matrix(text):
+    """Matriz QR (lista de listas de bool) para un texto corto, como una dirección web."""
+    data = text.encode("utf-8")
+    ver = next((v for v in range(1, 11) if 4 + (8 if v < 10 else 16) + 8 * len(data) <= _qr_data_codewords(v) * 8), None)
+    if ver is None:
+        raise ValueError("Texto demasiado largo para el QR")
+    bits = [0, 1, 0, 0]
+    cc = 8 if ver < 10 else 16
+    bits += [(len(data) >> i) & 1 for i in reversed(range(cc))]
+    for byte in data:
+        bits += [(byte >> i) & 1 for i in reversed(range(8))]
+    cap = _qr_data_codewords(ver) * 8
+    bits += [0] * min(4, cap - len(bits))
+    bits += [0] * (-len(bits) % 8)
+    cw = [int("".join(map(str, bits[i:i + 8])), 2) for i in range(0, len(bits), 8)]
+    pad = 0xEC
+    while len(cw) < cap // 8:
+        cw.append(pad)
+        pad ^= 0xEC ^ 0x11
+    # bloques + corrección de errores, intercalados
+    nblocks, ecclen = _QR_BLK_M[ver], _QR_ECC_M[ver]
+    raw = _qr_raw_modules(ver) // 8
+    nshort = nblocks - raw % nblocks
+    shortlen = raw // nblocks
+    div = _rs_divisor(ecclen)
+    blocks, k = [], 0
+    for i in range(nblocks):
+        dat = cw[k:k + shortlen - ecclen + (0 if i < nshort else 1)]
+        k += len(dat)
+        ecc = _rs_remainder(dat, div)
+        if i < nshort:
+            dat.append(0)
+        blocks.append(dat + ecc)
+    final = []
+    for i in range(len(blocks[0])):
+        for j, blk in enumerate(blocks):
+            if i != shortlen - ecclen or j >= nshort:
+                final.append(blk[i])
+    # dibujo
+    size = ver * 4 + 17
+    mod = [[False] * size for _ in range(size)]
+    fun = [[False] * size for _ in range(size)]
+
+    def setf(x, y, dark):
+        mod[y][x] = dark
+        fun[y][x] = True
+    for i in range(size):
+        setf(6, i, i % 2 == 0)
+        setf(i, 6, i % 2 == 0)
+    for cx, cy in ((3, 3), (size - 4, 3), (3, size - 4)):
+        for dy in range(-4, 5):
+            for dx in range(-4, 5):
+                x, y = cx + dx, cy + dy
+                if 0 <= x < size and 0 <= y < size:
+                    setf(x, y, max(abs(dx), abs(dy)) not in (2, 4))
+    if ver > 1:
+        n = ver // 7 + 2
+        step = (ver * 4 + n * 2 + 1) // (n * 2 - 2) * 2
+        pos = list(reversed([size - 7 - i * step for i in range(n - 1)] + [6]))
+        for i in range(n):
+            for j in range(n):
+                if (i == 0 and j == 0) or (i == 0 and j == n - 1) or (i == n - 1 and j == 0):
+                    continue
+                for dy in range(-2, 3):
+                    for dx in range(-2, 3):
+                        setf(pos[i] + dx, pos[j] + dy, max(abs(dx), abs(dy)) != 1)
+
+    def draw_format(mask):
+        d = (0 << 3) | mask          # nivel M = 0
+        rem = d
+        for _ in range(10):
+            rem = (rem << 1) ^ ((rem >> 9) * 0x537)
+        fb = ((d << 10) | rem) ^ 0x5412
+        gb = lambda i: (fb >> i) & 1 == 1  # noqa: E731
+        for i in range(6):
+            setf(8, i, gb(i))
+        setf(8, 7, gb(6))
+        setf(8, 8, gb(7))
+        setf(7, 8, gb(8))
+        for i in range(9, 15):
+            setf(14 - i, 8, gb(i))
+        for i in range(8):
+            setf(size - 1 - i, 8, gb(i))
+        for i in range(8, 15):
+            setf(8, size - 15 + i, gb(i))
+        setf(8, size - 8, True)
+    draw_format(0)
+    if ver >= 7:
+        rem = ver
+        for _ in range(12):
+            rem = (rem << 1) ^ ((rem >> 11) * 0x1F25)
+        vb = (ver << 12) | rem
+        for i in range(18):
+            b = (vb >> i) & 1 == 1
+            a, c = size - 11 + i % 3, i // 3
+            setf(a, c, b)
+            setf(c, a, b)
+    i = 0
+    right = size - 1
+    while right >= 1:
+        if right == 6:
+            right = 5
+        for vert in range(size):
+            for j in range(2):
+                x = right - j
+                up = ((right + 1) & 2) == 0
+                y = size - 1 - vert if up else vert
+                if not fun[y][x] and i < len(final) * 8:
+                    mod[y][x] = (final[i >> 3] >> (7 - (i & 7))) & 1 == 1
+                    i += 1
+        right -= 2
+    mask = 2                                 # columnas: x % 3 == 0
+    for y in range(size):
+        for x in range(size):
+            if not fun[y][x] and x % 3 == 0:
+                mod[y][x] = not mod[y][x]
+    draw_format(mask)
+    return mod
+
+
+def qr_photoimage(text, scale=6, border=4):
+    """Imagen de Tk con el código QR."""
+    m = qr_matrix(text)
+    n = len(m) + 2 * border
+    img = tk.PhotoImage(width=n * scale, height=n * scale)
+    rows = []
+    for y in range(n):
+        row = []
+        for x in range(n):
+            yy, xx = y - border, x - border
+            dark = 0 <= yy < len(m) and 0 <= xx < len(m) and m[yy][xx]
+            row += ["#000000" if dark else "#FFFFFF"] * scale
+        rows += ["{" + " ".join(row) + "}"] * scale
+    img.put(" ".join(rows))
+    return img
+
+
+# ════════════════════════════════════════════════════════════════════
+#  MODO CELULAR (página web que se abre desde el celular, la PC descarga)
+# ════════════════════════════════════════════════════════════════════
+def _token(nbytes=18):
+    return base64.urlsafe_b64encode(os.urandom(nbytes)).decode().rstrip("=")
+
+
+def _new_pin():
+    return f"{int.from_bytes(os.urandom(4), 'big') % 1000000:06d}"
+
+
+def local_addresses():
+    """[(tipo, ip)]: 'wifi' para la red de casa, 'tailscale' para usar fuera de casa."""
+    ips = set()
+    try:
+        for res in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.add(res[4][0])
+    except OSError:
+        pass
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("10.255.255.255", 1))            # no envía nada: solo averigua la IP principal
+        ips.add(s.getsockname()[0])
+        s.close()
+    except OSError:
+        pass
+    out = []
+    for ip in sorted(ips):
+        if ip.startswith("127.") or ip.startswith("169.254."):
+            continue
+        parts = [int(p) for p in ip.split(".")]
+        if parts[0] == 100 and 64 <= parts[1] <= 127:
+            out.append(("tailscale", ip))
+        else:
+            out.append(("wifi", ip))
+    out.sort(key=lambda t: (t[0] != "wifi", t[1]))
+    return out
+
+
+def mobile_options(info):
+    """Opciones sencillas para el celular."""
+    vids = {o["key"]: o for o in generic_video_options()}
+    auds = {o["key"]: o for o in build_audio_options(info)}
+    pick = [
+        (vids["best_mp4"], "Video MP4 · máxima calidad", "Recomendado: se ve en cualquier celular"),
+        (vids["h720"], "Video MP4 · 720p", "Pesa menos"),
+        (vids["best_mkv"], "Video MKV · original", "Máxima calidad (para la PC)"),
+        (auds["orig"], "Audio original", auds["orig"]["res"]),
+        (auds["mp3_320"], "Audio MP3 · 320 kbps", "Música para cualquier aparato"),
+    ]
+    return [(dict(o), label, detail) for o, label, detail in pick]
+
+
+class MobileServer:
+    def __init__(self, app):
+        self.app = app
+        self.httpd = None
+        self.tokens = set()
+        self.fails = {}                 # ip -> (intentos, bloqueado_hasta)
+        self.analyses = {}              # id -> datos del análisis
+        self.jobs = {}                  # id -> DLItem
+        self.error = ""
+
+    @property
+    def running(self):
+        return self.httpd is not None
+
+    def start(self):
+        if self.httpd:
+            return True
+        port = int(self.app.cfg.get("mobile_port", 8765))
+        try:
+            import http.server                    # se carga solo al activar el modo celular
+            Handler = make_mobile_handler(http.server.BaseHTTPRequestHandler)
+            Handler.srv = self
+            self.httpd = http.server.ThreadingHTTPServer(("0.0.0.0", port), Handler)
+        except ImportError:
+            self.httpd = None
+            self.error = ("Esta instalación no incluye lo necesario para el modo celular. "
+                          "Instala la versión más reciente desde GitHub (releases).")
+            return False
+        except OSError as e:
+            self.httpd = None
+            self.error = f"No se pudo usar el puerto {port}: {e}"
+            return False
+        self.httpd.daemon_threads = True
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.error = ""
+        return True
+
+    def stop(self):
+        h, self.httpd = self.httpd, None
+        if h:
+            threading.Thread(target=lambda: (h.shutdown(), h.server_close()), daemon=True).start()
+        self.tokens.clear()
+
+    def urls(self):
+        port = int(self.app.cfg.get("mobile_port", 8765))
+        return [(kind, f"http://{ip}:{port}/") for kind, ip in local_addresses()]
+
+
+def make_mobile_handler(base):
+    class MobileHandler(base):
+        srv = None
+        server_version = "YakuStudio"
+
+        def log_message(self, *a):
+            pass
+
+        # ── utilidades ──
+        def _send(self, code, body, ctype="application/json; charset=utf-8", headers=None):
+            if isinstance(body, (dict, list)):
+                body = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            elif isinstance(body, str):
+                body = body.encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _json(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            if n <= 0 or n > 100000:
+                return {}
+            try:
+                return json.loads(self.rfile.read(n).decode("utf-8"))
+            except ValueError:
+                return {}
+
+        def _authed(self):
+            for part in (self.headers.get("Cookie") or "").split(";"):
+                k, _, v = part.strip().partition("=")
+                if k == "yk" and v in self.srv.tokens:
+                    return True
+            return False
+
+        # ── rutas ──
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            if path == "/":
+                return self._send(200, MOBILE_HTML.replace("__APP__", APP_NAME), "text/html; charset=utf-8")
+            if path == "/icon.png":
+                return self._send(200, base64.b64decode(ICON_PNG), "image/png")
+            if path == "/manifest.json":
+                return self._send(200, {"name": APP_NAME, "short_name": "Yaku", "start_url": "/", "display": "standalone",
+                                        "background_color": "#16171B", "theme_color": "#16171B",
+                                        "icons": [{"src": "/icon.png", "sizes": "88x88", "type": "image/png"}]})
+            if not self._authed():
+                return self._send(401, {"error": "pin"})
+            if path == "/api/info":
+                return self._send(200, {"app": APP_NAME, "version": APP_VERSION, "pc": socket.gethostname()})
+            if path == "/api/jobs":
+                out = []
+                for jid, it in list(self.srv.jobs.items())[::-1]:
+                    ready = it.state == "done" and not it.playlist and it.filepath and os.path.exists(it.filepath)
+                    out.append({"id": jid, "title": it.title, "state": it.state, "status": it.status,
+                                "percent": round(it.percent, 1), "label": it.choice["label"],
+                                "size": human_size(os.path.getsize(it.filepath)) if ready else "",
+                                "file": f"/f/{jid}" if ready else "", "playlist": bool(it.playlist)})
+                return self._send(200, out)
+            if path.startswith("/f/"):
+                it = self.srv.jobs.get(path[3:])
+                if not it or it.state != "done" or not it.filepath or not os.path.exists(it.filepath):
+                    return self._send(404, {"error": "no existe"})
+                return self._send_file(it.filepath)
+            return self._send(404, {"error": "no existe"})
+
+        def _send_file(self, fp):
+            size = os.path.getsize(fp)
+            name = os.path.basename(fp)
+            try:
+                import mimetypes
+                ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+            except ImportError:
+                ctype = "application/octet-stream"
+            ascii_name = name.encode("ascii", "ignore").decode() or "video"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(size))
+            self.send_header("Content-Disposition",
+                             f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{urllib.parse.quote(name)}")
+            self.end_headers()
+            with open(fp, "rb") as f:
+                shutil.copyfileobj(f, self.wfile, 1024 * 1024)
+
+        def do_POST(self):
+            path = self.path.split("?")[0]
+            data = self._json()
+            ip = self.client_address[0]
+            if path == "/api/login":
+                n, until = self.srv.fails.get(ip, (0, 0))
+                if time.time() < until:
+                    return self._send(429, {"error": "Demasiados intentos. Espera un minuto."})
+                if str(data.get("pin", "")).strip() == str(self.srv.app.cfg.get("mobile_pin", "")):
+                    tok = _token(24)
+                    self.srv.tokens.add(tok)
+                    self.srv.fails.pop(ip, None)
+                    return self._send(200, {"ok": True}, headers={
+                        "Set-Cookie": f"yk={tok}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict"})
+                n += 1
+                self.srv.fails[ip] = (n, time.time() + 60 if n >= 5 else 0)
+                return self._send(403, {"error": "PIN incorrecto"})
+            if not self._authed():
+                return self._send(401, {"error": "pin"})
+            if path == "/api/analyze":
+                url = str(data.get("url", "")).strip()
+                m = re.search(r"https?://\S+", url)
+                if not m:
+                    return self._send(400, {"error": "Pega un enlace válido (empieza con http)."})
+                url = resolve_url(m.group(0))
+                try:
+                    info, tv, url, extra = analyze_url(url, self.srv.app.cfg, {})
+                except Exception as e:  # noqa
+                    return self._send(200, {"error": str(e), "hint": error_hint(str(e))})
+                aid = os.urandom(6).hex()
+                playlist = info.get("_type") in ("playlist", "multi_video")
+                self.srv.analyses[aid] = (url, info, tv, extra, playlist)
+                opts = mobile_options(None if playlist else info)
+                return self._send(200, {
+                    "id": aid, "title": info.get("title") or url, "playlist": playlist,
+                    "count": info.get("playlist_count") or len(info.get("entries") or []) if playlist else 0,
+                    "duration": fmt_dur(info.get("duration")) if info.get("duration") else "",
+                    "uploader": info.get("channel") or info.get("uploader") or "",
+                    "thumb": info.get("thumbnail") or "",
+                    "options": [{"key": o["key"], "label": lab, "detail": det} for o, lab, det in opts]})
+            if path == "/api/download":
+                a = self.srv.analyses.get(str(data.get("id", "")))
+                if not a:
+                    return self._send(400, {"error": "Vuelve a analizar el enlace."})
+                url, info, tv, extra, playlist = a
+                opts = {o["key"]: (o, lab) for o, lab, _ in mobile_options(None if playlist else info)}
+                if data.get("key") not in opts:
+                    return self._send(400, {"error": "Opción no válida."})
+                choice, lab = opts[data["key"]]
+                choice["label"] = lab + " (celular)"
+                if playlist:
+                    item = DLItem(url, choice, title=info.get("title"), playlist=True, used_tv=tv, extra=extra)
+                else:
+                    item = DLItem(url, choice, title=info.get("title"), playlist=False, used_tv=tv, extra=extra, info=info)
+                jid = os.urandom(6).hex()
+                self.srv.jobs[jid] = item
+                self.srv.app.ui(self.srv.app.pages["download"].enqueue, [item])
+                return self._send(200, {"id": jid})
+            if path == "/api/clear":
+                for jid in [j for j, it in self.srv.jobs.items() if it.state in ("done", "error", "cancelled")]:
+                    self.srv.jobs.pop(jid, None)
+                return self._send(200, {"ok": True})
+            return self._send(404, {"error": "no existe"})
+    return MobileHandler
+
+
+MOBILE_HTML = r"""<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="theme-color" content="#16171B"><link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/icon.png"><link rel="icon" href="/icon.png">
+<title>__APP__</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:#16171B;color:#E8EAED;font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{display:flex;align-items:center;gap:10px;padding:16px 18px;background:#1D1E23;border-bottom:1px solid #2C2E35}
+header img{width:36px;height:36px;border-radius:9px}
+header b{font-size:19px}header small{display:block;color:#9AA0A8;font-size:12px}
+main{padding:16px;max-width:560px;margin:auto}
+.card{background:#23252B;border:1px solid #2C2E35;border-radius:14px;padding:16px;margin-bottom:14px}
+h2{font-size:15px;margin:0 0 10px;color:#C9CDD4;font-weight:600}
+input,textarea{width:100%;background:#2B2D34;color:#fff;border:1px solid #3A3D45;border-radius:10px;padding:13px;font:inherit;font-size:16px}
+textarea{height:84px;resize:none}
+button,.btn{display:block;width:100%;border:0;border-radius:11px;padding:14px;font-size:16px;font-weight:600;
+ background:linear-gradient(135deg,#FF2D87,#7B2FF7);color:#fff;margin-top:10px;text-align:center;text-decoration:none}
+button.sec{background:#2B2D34;border:1px solid #3A3D45}
+button:disabled{opacity:.5}
+.err{color:#F87171;font-size:14px;margin-top:8px;white-space:pre-wrap}
+.muted{color:#9AA0A8;font-size:13px}
+.opt{display:flex;gap:10px;align-items:center;padding:12px;border:1px solid #3A3D45;border-radius:10px;margin-top:8px}
+.opt.sel{border-color:#FF2D87;background:#2E2330}.opt input{width:auto}
+.opt b{display:block;font-size:15px}.opt span{font-size:12px;color:#9AA0A8}
+.thumb{width:100%;border-radius:10px;margin-bottom:10px;display:none}
+.job{padding:12px 0;border-top:1px solid #2C2E35}.job:first-child{border-top:0}
+.job b{display:block;font-size:14px;word-break:break-word}
+.bar{height:6px;background:#33363E;border-radius:4px;overflow:hidden;margin:8px 0}
+.bar i{display:block;height:100%;background:linear-gradient(90deg,#FF2D87,#7B2FF7)}
+.ok{color:#4ADE80}.bad{color:#F87171}
+.spin{display:inline-block;width:16px;height:16px;border:2px solid #555;border-top-color:#fff;border-radius:50%;animation:s 1s linear infinite;vertical-align:-3px;margin-right:6px}
+@keyframes s{to{transform:rotate(360deg)}}
+.hide{display:none}
+</style></head><body>
+<header><img src="/icon.png" alt=""><div><b>__APP__</b><small id="pc">Modo celular</small></div></header>
+<main>
+<div id="login" class="card hide"><h2>Escribe el PIN que aparece en tu PC</h2>
+ <input id="pin" type="tel" inputmode="numeric" maxlength="8" placeholder="PIN">
+ <button onclick="login()">Entrar</button><div id="lerr" class="err"></div></div>
+<div id="app" class="hide">
+ <div class="card"><h2>Pega el enlace del video</h2>
+  <textarea id="url" placeholder="Mantén presionado aquí y elige «Pegar»"></textarea>
+  <button id="bpaste" class="sec hide" onclick="pasteUrl()">Pegar</button>
+  <button id="ban" onclick="analyze()">Analizar</button><div id="aerr" class="err"></div></div>
+ <div id="res" class="card hide"><img id="thumb" class="thumb" alt="">
+  <h2 id="rtitle"></h2><div id="rmeta" class="muted"></div><div id="opts"></div>
+  <button id="bdl" onclick="download()">Descargar</button></div>
+ <div class="card"><h2>Mis descargas</h2><div id="jobs" class="muted">Todavía no hay descargas.</div>
+  <button class="sec" onclick="clearDone()">Limpiar terminadas</button></div>
+ <p class="muted" style="text-align:center">La descarga la hace tu PC. Cuando termine, pulsa «Guardar en el celular».</p>
+</div></main>
+<script>
+let cur=null, sel=null, timer=null;
+const $=id=>document.getElementById(id);
+async function api(p, body){
+  const r = await fetch(p, body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  if(r.status===401){show('login');throw new Error('pin');}
+  return r.json();
+}
+function show(w){$('login').classList.toggle('hide',w!=='login');$('app').classList.toggle('hide',w!=='app');}
+async function start(){
+  try{const i=await api('/api/info');$('pc').textContent='Conectado a '+i.pc;show('app');poll();}catch(e){}
+  if(navigator.clipboard&&navigator.clipboard.readText)$('bpaste').classList.remove('hide');
+}
+async function login(){
+  $('lerr').textContent='';
+  const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pin:$('pin').value})});
+  const j=await r.json(); if(j.ok){start();} else $('lerr').textContent=j.error||'Error';
+}
+async function pasteUrl(){try{$('url').value=await navigator.clipboard.readText();}catch(e){}}
+async function analyze(){
+  const u=$('url').value.trim(); if(!u){$('aerr').textContent='Pega un enlace primero.';return;}
+  $('aerr').textContent='';$('res').classList.add('hide');$('ban').disabled=true;
+  $('ban').innerHTML='<span class="spin"></span>Analizando… (puede tardar unos segundos)';
+  try{
+    const j=await api('/api/analyze',{url:u});
+    if(j.error){$('aerr').textContent=j.error.split('\n').slice(-2).join('\n')+(j.hint?'\n\n'+j.hint:'');return;}
+    cur=j; $('rtitle').textContent=j.title;
+    $('rmeta').textContent=j.playlist?('Lista con '+j.count+' videos · se guardarán en la PC'):[j.uploader,j.duration].filter(Boolean).join(' · ');
+    if(j.thumb){$('thumb').src=j.thumb;$('thumb').style.display='block';}else $('thumb').style.display='none';
+    sel=j.options[0].key; drawOpts(); $('res').classList.remove('hide');
+  }catch(e){if(e.message!=='pin')$('aerr').textContent='No se pudo conectar con la PC.';}
+  finally{$('ban').disabled=false;$('ban').textContent='Analizar';}
+}
+function drawOpts(){
+  $('opts').innerHTML='';
+  cur.options.forEach(o=>{const d=document.createElement('label');d.className='opt'+(o.key===sel?' sel':'');
+    d.innerHTML='<input type="radio" name="o"'+(o.key===sel?' checked':'')+'><div><b></b><span></span></div>';
+    d.querySelector('b').textContent=o.label;d.querySelector('span').textContent=o.detail;
+    d.onclick=()=>{sel=o.key;drawOpts();};$('opts').appendChild(d);});
+}
+async function download(){
+  if(!cur)return; $('bdl').disabled=true;
+  try{const j=await api('/api/download',{id:cur.id,key:sel}); if(j.error)alert(j.error);
+    else{$('res').classList.add('hide');$('url').value='';poll();}}catch(e){}
+  $('bdl').disabled=false;
+}
+async function poll(){
+  clearTimeout(timer);
+  try{
+    const js=await api('/api/jobs'); const box=$('jobs');
+    if(!js.length){box.textContent='Todavía no hay descargas.';}
+    else{box.innerHTML='';js.forEach(j=>{const d=document.createElement('div');d.className='job';
+      const st=j.state==='done'?'<span class="ok">✔ Listo '+j.size+'</span>':(j.state==='error'?'<span class="bad">✘ Error</span>':j.status);
+      d.innerHTML='<b></b><div class="muted"></div>'+(j.state==='running'||j.state==='queued'?'<div class="bar"><i style="width:'+j.percent+'%"></i></div>':'')+'<div class="muted st"></div>';
+      d.querySelector('b').textContent=j.title;d.querySelector('.muted').textContent=j.label;d.querySelector('.st').innerHTML=st;
+      if(j.file){const a=document.createElement('a');a.className='btn';a.href=j.file;a.textContent='⬇ Guardar en el celular';a.setAttribute('download','');d.appendChild(a);}
+      else if(j.state==='done'&&j.playlist){const p=document.createElement('div');p.className='muted';p.textContent='Guardada en la PC (carpeta de la lista).';d.appendChild(p);}
+      box.appendChild(d);});}
+    if(js.some(j=>j.state==='running'||j.state==='queued'))timer=setTimeout(poll,1500);
+  }catch(e){}
+}
+async function clearDone(){try{await api('/api/clear',{});poll();}catch(e){}}
+start();
+</script></body></html>"""
+
+
+class MobileDialog(BaseDialog):
+    """Activar el modo celular y mostrar el QR / PIN."""
+
+    def __init__(self, app):
+        super().__init__(app, "Usar desde el celular", 620, 640, resizable=True)
+        self.render()
+
+    def render(self):
+        self.clear(self.body)
+        self.clear(self.footer)
+        app, cfg, srv = self.app, self.app.cfg, self.app.mobile
+        top = tk.Frame(self.body, bg=C_CARD)
+        top.pack(fill="x", pady=(4, 4))
+        tk.Label(top, text="Modo celular", font=(FONT_SB, fs(12)), bg=C_CARD, fg=C_TEXT).pack(side="left")
+        Toggle(top, srv.running, self.toggle).pack(side="left", padx=12)
+        tk.Label(self.body, text="Tu celular se convierte en el control remoto: pegas el enlace en el celular, "
+                                 "esta PC descarga el video y luego lo guardas en el celular.",
+                 font=(FONT, fs(9)), bg=C_CARD, fg=C_MUTED, justify="left", anchor="w",
+                 wraplength=app.px(560)).pack(fill="x")
+        if srv.error:
+            tk.Label(self.body, text=srv.error, font=(FONT, fs(9)), bg=C_CARD, fg=C_ERR, anchor="w",
+                     wraplength=app.px(560), justify="left").pack(fill="x", pady=(6, 0))
+        if srv.running:
+            urls = srv.urls()
+            if not urls:
+                tk.Label(self.body, text="Esta PC no está conectada a ninguna red.", font=(FONT, fs(10)),
+                         bg=C_CARD, fg=C_ERR).pack(pady=20)
+            else:
+                self.var_url = tk.StringVar(value=urls[0][1])
+                pick = tk.Frame(self.body, bg=C_CARD)
+                pick.pack(fill="x", pady=(10, 4))
+                for kind, url in urls:
+                    txt = ("En casa (mismo Wi-Fi)" if kind == "wifi" else "Fuera de casa (Tailscale)") + f":  {url}"
+                    tk.Radiobutton(pick, text=txt, variable=self.var_url, value=url, bg=C_CARD,
+                                   activebackground=C_CARD, fg=C_TEXT, activeforeground=C_TEXT, selectcolor=C_INPUT,
+                                   font=(FONT, fs(9)), anchor="w", command=self.draw_qr).pack(fill="x")
+                if not any(k == "tailscale" for k, _ in urls):
+                    tk.Label(pick, text="Para usarlo fuera de casa, instala Tailscale en esta PC y en el celular.",
+                             font=(FONT, fs(8)), bg=C_CARD, fg=C_MUTED, anchor="w").pack(fill="x", pady=(2, 0))
+                self.qr_lbl = tk.Label(self.body, bg=C_CARD)
+                self.qr_lbl.pack(pady=8)
+                self.draw_qr()
+                row = tk.Frame(self.body, bg=C_CARD)
+                row.pack()
+                tk.Label(row, text="PIN:", font=(FONT, fs(12)), bg=C_CARD, fg=C_TEXT).pack(side="left")
+                tk.Label(row, text=cfg.get("mobile_pin", ""), font=(FONT_SB, fs(20)), bg=C_CARD,
+                         fg=C_ACCENT).pack(side="left", padx=8)
+                FlatButton(row, "Cambiar PIN", self.new_pin, kind="ghost", size=9, padx=8, pady=2).pack(side="left")
+                tk.Label(self.body, text="1) Escanea el código con la cámara del celular.  2) Escribe el PIN.\n"
+                                         "Consejo: en el celular, menú del navegador → «Agregar a pantalla de inicio».",
+                         font=(FONT, fs(9)), bg=C_CARD, fg=C_MUTED, justify="center").pack(pady=(8, 0))
+        else:
+            tk.Label(self.body, text="Enciende el modo celular para ver el código QR.\n\nLa primera vez, Windows "
+                                     "puede preguntar si permites que Yaku Studio use la red: pulsa «Permitir acceso».",
+                     font=(FONT, fs(10)), bg=C_CARD, fg=C_TEXT, justify="center").pack(pady=30)
+        FlatButton(self.footer, "Listo", self.close, kind="primary", bold=True, padx=24, pady=7).pack(
+            side="right", padx=20, pady=12)
+
+    def draw_qr(self):
+        try:
+            self._qr = qr_photoimage(self.var_url.get(), scale=max(4, self.app.px(5)))
+            self.qr_lbl.configure(image=self._qr)
+        except (ValueError, tk.TclError):
+            self.qr_lbl.configure(text=self.var_url.get(), image="")
+
+    def toggle(self, on):
+        self.app.set_mobile(on)
+        self.render()
+
+    def new_pin(self):
+        self.app.cfg["mobile_pin"] = _new_pin()
+        save_cfg(self.app.cfg)
+        self.app.mobile.tokens.clear()
+        self.render()
+
+
 class App:
     NAV = [("download", "⬇", "Descargar video"), ("convert", "⟳", "Convertir video"),
            ("edit", "✂", "Editar video")]
@@ -3947,6 +4599,9 @@ class App:
         self.alarm = AlarmPlayer()
         self.alarm_on = False          # siempre empieza apagada: se enciende a mano
         self.toast = None
+        self.mobile = MobileServer(self)
+        if self.cfg.get("mobile_enabled"):
+            self.mobile.start()
 
         root.title(APP_NAME)
         root.geometry(f"{self.px(1180)}x{self.px(760)}")
@@ -3988,6 +4643,7 @@ class App:
             it.cancel = True
             kill_tree(it.holder.get("proc"))
         self.alarm.stop()
+        self.mobile.stop()
         save_cfg(self.cfg)
         try:
             restart_program()
@@ -4087,6 +4743,20 @@ class App:
         save_cfg(self.cfg)
         if int(delta) != FONT_DELTA:
             self.rebuild_ui()
+
+    # ── modo celular ──
+    def set_mobile(self, on):
+        self.cfg["mobile_enabled"] = bool(on)
+        if on:
+            if not self.cfg.get("mobile_pin"):
+                self.cfg["mobile_pin"] = _new_pin()
+            self.mobile.start()
+        else:
+            self.mobile.stop()
+        save_cfg(self.cfg)
+
+    def open_mobile(self):
+        MobileDialog(self)
 
     # ── alarma ──
     def set_alarm(self, on):
@@ -4272,6 +4942,7 @@ class App:
             kill_tree(it.holder.get("proc"))
         kill_tree(self.pages["edit"].holder.get("proc"))
         self.alarm.stop()
+        self.mobile.stop()
         save_cfg(self.cfg)
         self.root.destroy()
 

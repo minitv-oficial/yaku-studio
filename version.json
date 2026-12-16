@@ -1,6 +1,6 @@
 {
-  "version": "2026.12.16.3",
+  "version": "2026.12.16.4",
   "file": "yaku_studio.pyw",
-  "sha256": "98c8fb5bee20ab82c2d51e82b569c62e85827b0d6d97bb4585939e971baa0e25",
-  "notes": "• Mejor calidad de audio: los MP4 usan el mejor audio de YouTube (AAC 256 kbps) y hay una opción de audio «Original (máxima calidad)».\n• MP4 más compatible para editar: prefiere video H.264 (se abre en CapCut, Premiere y cualquier PC) sin bajar la resolución.\n• Convertir MKV → MP4 «Igual al original»: copia el video al instante y pasa el audio a AAC para que se pueda editar."
+  "sha256": "b297c5d9c0ca6ec3df25b1bb63928a73f4216e65124722b7d024cf99fea56bc7",
+  "notes": "• NUEVO: Modo celular. En «Descargar video» pulsa «Usar desde el celular», escanea el código QR con tu celular, escribe el PIN y descarga desde el celular: la PC hace la descarga y luego la guardas en el teléfono.\n• Funciona fuera de casa si tienes Tailscale en la PC y en el celular.\n• Mejor calidad de audio y MP4 con H.264 (versiones anteriores)."
 }
