@@ -1,6 +1,6 @@
 {
-  "version": "2026.12.16.17",
+  "version": "2026.12.16.19",
   "file": "yaku_studio.pyw",
-  "sha256": "300a6bc445d2e3692edfdc4aa3becdd11c89ddf068e7cde40504bcbd6ee0a373",
-  "notes": "• NUEVO: Una sola app en el celular para todas tus PCs. Toca el nombre de la PC arriba, «Buscar mis PCs», elige en cuál descargar y ponle el nombre que quieras (✎ Nombre).\n• La app del celular abre aunque la PC donde la instalaste esté apagada.\n• El instalador y el apagado de Windows ya pueden cerrar Yaku Studio."
+  "sha256": "0dc445f2121e27546ef1ead0987b19f547c78ec814b6b0e6ac36517e7120722a",
+  "notes": "• Arreglo: los videos con tildes o ñ en el título (por ejemplo «AQUÍ») ahora sí se pasan al celular.\n• Arreglo: si la conexión del celular se corta un momento mientras la PC descarga, la app sigue esperando y guarda el video cuando termina.\n• Una sola app del celular para todas tus PCs."
 }

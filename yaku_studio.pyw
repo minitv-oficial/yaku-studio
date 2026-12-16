@@ -34,7 +34,7 @@ from tkinter import ttk, filedialog, messagebox
 #  Constantes y configuración
 # ════════════════════════════════════════════════════════════════════
 APP_NAME = "Yaku Studio"
-APP_VERSION = "2026.12.16.17"     # se compara con version.json en GitHub
+APP_VERSION = "2026.12.16.19"     # se compara con version.json en GitHub
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".yaku_studio.json")
 OLD_CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".video_studio.json")   # versión anterior
 IS_WIN = os.name == "nt"
@@ -1498,6 +1498,38 @@ class OptionTable(tk.Frame):
 # ════════════════════════════════════════════════════════════════════
 #  DESCARGAR VIDEO
 # ════════════════════════════════════════════════════════════════════
+SKIP_EXTS = (".part", ".ytdl", ".json", ".tmp", ".temp", ".srt", ".vtt", ".jpg", ".webp", ".png")
+
+
+def find_downloaded_file(it, cfg):
+    """Encuentra el archivo descargado aunque yt-dlp haya escrito mal su nombre (tildes, ñ…).
+    Busca en la carpeta de descarga por el código del video «[id]» o, si no, el más reciente."""
+    d = getattr(it, "dir", None) or cfg.get("download_dir") or HOME_DL
+    since = getattr(it, "t_start", time.time()) - 5
+    vid = getattr(it, "video_id", None)
+    if not vid and it.filepath:
+        m = re.search(r"\[([\w-]{6,})\]\.[^.\\/]+$", it.filepath)
+        vid = m.group(1) if m else None
+    best = None
+    try:
+        for name in os.listdir(d):
+            fp = os.path.join(d, name)
+            low = name.lower()
+            if not os.path.isfile(fp) or low.endswith(SKIP_EXTS) or ".temp." in low or ".part-" in low:
+                continue
+            mt = os.path.getmtime(fp)
+            if mt < since:
+                continue
+            if vid and f"[{vid}]" not in name:
+                continue
+            key = (mt, os.path.getsize(fp))
+            if best is None or key > best[0]:
+                best = (key, fp)
+    except OSError:
+        return None
+    return best[1] if best else None
+
+
 class DLItem:
     def __init__(self, url, choice, title=None, sub=None, playlist=None, used_tv=None, extra=None, info=None):
         self.url = url
@@ -1510,6 +1542,7 @@ class DLItem:
             except (OSError, TypeError, ValueError):
                 self.info_json = None
         self.extra = list(extra or [])
+        self.video_id = (info or {}).get("id") if isinstance(info, dict) else None
         self.choice = choice
         self.title = title or url
         self.title_known = bool(title)
@@ -1938,6 +1971,7 @@ class DownloadPage(tk.Frame):
                 self.app.ui(self.app.download_finished, it)
 
     def _run(self, it):
+        it.t_start = time.time()
         if not it.title_known or it.url.find("/share/") >= 0:
             it.url = resolve_url(it.url)
         attempts = [(u, ex, tv, None) for u, ex in source_candidates(it.url, it.extra, self.app.cfg)
@@ -1962,6 +1996,8 @@ class DownloadPage(tk.Frame):
                 return
             if rc == 0:
                 it.state, it.status, it.percent = "done", "✔ Completado", 100
+                if not it.playlist and not (it.filepath and os.path.exists(it.filepath)):
+                    it.filepath = find_downloaded_file(it, self.app.cfg) or it.filepath
                 if it.filepath and os.path.exists(it.filepath):
                     it.status += f" · {human_size(os.path.getsize(it.filepath))}"
                 return
@@ -4951,7 +4987,7 @@ async function poll(){
       const st=j.state==='done'?'<span class="ok">✔ Listo '+j.size+'</span>':(j.state==='error'?'<span class="bad">✘ Error</span>':j.status);
       d.innerHTML='<b></b><div class="muted"></div>'+(j.state==='running'||j.state==='queued'?'<div class="bar"><i style="width:'+j.percent+'%"></i></div>':'')+'<div class="muted st"></div>';
       d.querySelector('b').textContent=j.title;d.querySelector('.muted').textContent=j.label;d.querySelector('.st').innerHTML=st;
-      if(j.file){const mine=lsGet('ymine').indexOf(CUR+j.id)>=0, auto=mine&&lsGet('ydone').indexOf(CUR+j.id)<0;
+      if(j.file){const mn=lsGet('ymine'), mine=mn.indexOf(CUR+j.id)>=0||mn.indexOf(j.id)>=0, auto=mine&&lsGet('ydone').indexOf(CUR+j.id)<0;
         if(auto)autoSave(j);
         const n=document.createElement('div');n.className='ok';n.style.marginTop='6px';
         n.textContent=(auto||(!j.saved&&mine))?'⬇ Guardándose en tu celular…':(j.saved?'✔ Guardado en tu celular (carpeta Descargas)':'');
@@ -4961,8 +4997,10 @@ async function poll(){
       else if(j.state==='done'&&j.playlist){const p=document.createElement('div');p.className='muted';p.textContent='Guardada en la PC (carpeta de la lista).';d.appendChild(p);}
       box.appendChild(d);});}
     if(js.some(j=>j.state==='running'||j.state==='queued'))timer=setTimeout(poll,1500);
-  }catch(e){}
+  }catch(e){if(e.message!=='pin')timer=setTimeout(poll,4000);}   /* un corte de red no detiene el seguimiento */
 }
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!$('app').classList.contains('hide'))poll();});
+window.addEventListener('online',()=>poll());
 async function clearDone(){try{await api('/api/clear',{});poll();}catch(e){}}
 start();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
