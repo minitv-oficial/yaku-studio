@@ -34,7 +34,7 @@ from tkinter import ttk, filedialog, messagebox
 #  Constantes y configuración
 # ════════════════════════════════════════════════════════════════════
 APP_NAME = "Yaku Studio"
-APP_VERSION = "2026.12.16.14"     # se compara con version.json en GitHub
+APP_VERSION = "2026.12.16.15"     # se compara con version.json en GitHub
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".yaku_studio.json")
 OLD_CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".video_studio.json")   # versión anterior
 IS_WIN = os.name == "nt"
@@ -4361,6 +4361,116 @@ def mobile_options(info):
     return [(dict(o), label, detail) for o, label, detail in pick]
 
 
+class _MiniHeaders(dict):
+    def get(self, k, default=None):
+        return super().get(str(k).lower(), default)
+
+
+class MiniHTTPHandler:
+    """Servidor web mínimo (solo usa «socket»), para instalaciones .exe antiguas que no traen
+    el módulo http.server. Imita lo poco que usa el modo celular de BaseHTTPRequestHandler."""
+    REASONS = {200: "OK", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
+               413: "Payload Too Large", 429: "Too Many Requests", 500: "Internal Server Error",
+               501: "Not Implemented"}
+
+    def __init__(self, conn, addr):
+        self.connection, self.client_address = conn, addr
+        self.rfile = conn.makefile("rb")
+        self.wfile = conn.makefile("wb")
+        self._buf = []
+
+    def handle(self):
+        try:
+            self.connection.settimeout(60)
+            line = self.rfile.readline(65537).decode("latin-1").strip()
+            parts = line.split()
+            if len(parts) < 2:
+                return
+            self.command, self.path = parts[0], parts[1]
+            self.headers = _MiniHeaders()
+            for _ in range(100):
+                h = self.rfile.readline(65537).decode("latin-1")
+                if h in ("\r\n", "\n", ""):
+                    break
+                k, _, v = h.partition(":")
+                self.headers[k.strip().lower()] = v.strip()
+            self.connection.settimeout(None)
+            meth = getattr(self, "do_" + self.command, None)
+            if meth:
+                meth()
+            else:
+                self.send_response(501)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            self.wfile.flush()
+        except (OSError, ValueError):
+            pass
+        finally:
+            for f in (self.wfile, self.rfile):
+                try:
+                    f.close()
+                except OSError:
+                    pass
+            try:
+                self.connection.close()
+            except OSError:
+                pass
+
+    def send_response(self, code, message=None):
+        self._buf = [f"HTTP/1.1 {code} {message or self.REASONS.get(code, 'OK')}\r\n",
+                     "Connection: close\r\n", "Server: YakuStudio\r\n"]
+
+    def send_header(self, key, value):
+        self._buf.append(f"{key}: {value}\r\n")
+
+    def end_headers(self):
+        self._buf.append("\r\n")
+        self.wfile.write("".join(self._buf).encode("latin-1", "replace"))
+        self._buf = []
+
+    def log_message(self, *a):
+        pass
+
+
+class MiniHTTPServer:
+    def __init__(self, addr, handler):
+        self.handler = handler
+        self.daemon_threads = True
+        self._stop = False
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            if IS_WIN:
+                self.sock.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_EXCLUSIVEADDRUSE", -5), 1)
+            else:
+                self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            self.sock.bind(addr)
+            self.sock.listen(32)
+        except OSError:
+            self.sock.close()
+            raise
+        self.sock.settimeout(0.5)
+
+    def serve_forever(self):
+        while not self._stop:
+            try:
+                conn, addr = self.sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            conn.settimeout(None)
+            threading.Thread(target=lambda c=conn, a=addr: self.handler(c, a).handle(), daemon=True).start()
+
+    def shutdown(self):
+        self._stop = True
+
+    def server_close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
 class MobileServer:
     def __init__(self, app):
         self.app = app
@@ -4381,15 +4491,15 @@ class MobileServer:
             return True
         port = int(self.app.cfg.get("mobile_port", 8765))
         try:
-            import http.server                    # se carga solo al activar el modo celular
-            Handler = make_mobile_handler(http.server.BaseHTTPRequestHandler)
-            Handler.srv = self
-            self.httpd = http.server.ThreadingHTTPServer(("0.0.0.0", port), Handler)
-        except ImportError:
-            self.httpd = None
-            self.error = ("Esta instalación no incluye lo necesario para el modo celular. "
-                          "Instala la versión más reciente desde GitHub (releases).")
-            return False
+            try:
+                import http.server                # se carga solo al activar el modo celular
+                Handler = make_mobile_handler(http.server.BaseHTTPRequestHandler)
+                Handler.srv = self
+                self.httpd = http.server.ThreadingHTTPServer(("0.0.0.0", port), Handler)
+            except ImportError:                   # instalador antiguo sin http.server: servidor propio
+                Handler = make_mobile_handler(MiniHTTPHandler)
+                Handler.srv = self
+                self.httpd = MiniHTTPServer(("0.0.0.0", port), Handler)
         except OSError as e:
             self.httpd = None
             self.error = f"No se pudo usar el puerto {port}: {e}"

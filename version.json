@@ -1,6 +1,6 @@
 {
-  "version": "2026.12.16.14",
+  "version": "2026.12.16.15",
   "file": "yaku_studio.pyw",
-  "sha256": "d7362383b5438e4d2baf7a264619228e7b008dca3c42164da45832b7a29521d6",
-  "notes": "• Si el programa no puede abrir, deja el motivo en «error.txt» para poder arreglarlo.\n• Al cerrar con la X ya no sale ningún aviso.\n• Los videos pedidos desde el celular se borran de la PC unos 3 minutos después de guardarse en el celular."
+  "sha256": "3e29f12b387f06055516313df877647a1f2874e6c949537be4b4cef7bcffaa63",
+  "notes": "• Arreglo: el modo celular ahora funciona también en PCs con el instalador antiguo (ya no pide «instala la versión más reciente»).\n• Si el programa no puede abrir, deja el motivo en «error.txt»."
 }
