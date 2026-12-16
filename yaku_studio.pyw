@@ -32,7 +32,7 @@ from tkinter import ttk, filedialog, messagebox
 #  Constantes y configuración
 # ════════════════════════════════════════════════════════════════════
 APP_NAME = "Yaku Studio"
-APP_VERSION = "2026.12.16.2"     # se compara con version.json en GitHub
+APP_VERSION = "2026.12.16.3"     # se compara con version.json en GitHub
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".yaku_studio.json")
 OLD_CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".video_studio.json")   # versión anterior
 IS_WIN = os.name == "nt"
@@ -669,7 +669,7 @@ def faststart(container):
 PROGRESS_ARGS = ["-progress", "pipe:1", "-nostats"]
 
 
-def build_convert_cmd(src, dst, preset, gpu=None, force_reencode=False, subs=None, sub_style=""):
+def build_convert_cmd(src, dst, preset, gpu=None, force_reencode=False, subs=None, sub_style="", acodec=None):
     """subs: None, {"kind": "text", "file": "sub.srt"} (ffmpeg corre en esa carpeta) o {"kind": "bitmap", "n": N}."""
     cmd = [tool("ffmpeg"), "-hide_banner", "-y", "-i", src]
     t = preset["type"]
@@ -687,7 +687,11 @@ def build_convert_cmd(src, dst, preset, gpu=None, force_reencode=False, subs=Non
         cont = preset["container"]
         q = preset["quality"]
         if q == "copy" and not force_reencode and not subs:
-            cmd += ["-map", "0:v:0?", "-map", "0:a?", "-c", "copy"]
+            if cont in ("mp4", "mov", "m4v") and acodec and acodec not in ("aac", "mp3", "alac", "ac3", "eac3"):
+                # p. ej. MKV de YouTube con audio Opus: el video se copia tal cual y el audio pasa a AAC 256k
+                cmd += ["-map", "0:v:0?", "-map", "0:a?", "-c:v", "copy", "-c:a", "aac", "-b:a", "256k"]
+            else:
+                cmd += ["-map", "0:v:0?", "-map", "0:a?", "-c", "copy"]
         else:
             if subs and subs["kind"] == "bitmap":
                 cmd += ["-filter_complex", f"[0:v:0][0:s:{subs['n']}]overlay=(W-w)/2:H-h,{scale_filter(q)}[v]",
@@ -1060,7 +1064,8 @@ def build_video_options(info):
         if ext not in ("mp4", "webm"):
             continue
         key = (f["height"], ext)
-        score = (not str(f.get("protocol", "")).startswith("m3u8"), f.get("tbr") or 0, f.get("fps") or 0)
+        h264 = ext == "mp4" and str(f.get("vcodec", "")).startswith(("avc", "h264"))
+        score = (not str(f.get("protocol", "")).startswith("m3u8"), h264, f.get("tbr") or 0, f.get("fps") or 0)
         if key not in groups or score > groups[key][0]:
             groups[key] = (score, f)
 
@@ -1099,7 +1104,7 @@ def best_video_options(info, video_opts):
          "args": ["-f", "bv*+ba/b", "--merge-output-format", "mkv"], "label": "Máxima calidad · MKV"},
         {"key": "best_mp4", "kind": "video", "name": "Máxima calidad (MP4)", "res": res,
          "codec": "Auto", "size": 0,
-         "args": ["-f", "bv*+ba/b", "-S", "res,vext:mp4", "--merge-output-format", "mp4"] + MP4_AUDIO,
+         "args": ["-f", "bv*+ba/b", "-S", "res,vcodec:h264,vext:mp4", "--merge-output-format", "mp4"] + MP4_AUDIO,
          "label": "Máxima calidad · MP4"},
     ]
 
@@ -1146,12 +1151,12 @@ def generic_video_options():
         {"key": "best_mkv", "kind": "video", "name": "Máxima calidad", "res": "MKV · recomendado",
          "args": ["-f", "bv*+ba/b", "--merge-output-format", "mkv"], "label": "Máxima calidad · MKV"},
         {"key": "best_mp4", "kind": "video", "name": "Máxima calidad", "res": "MP4 · más compatible",
-         "args": ["-f", "bv*+ba/b", "-S", "res,vext:mp4", "--merge-output-format", "mp4"] + MP4_AUDIO,
+         "args": ["-f", "bv*+ba/b", "-S", "res,vcodec:h264,vext:mp4", "--merge-output-format", "mp4"] + MP4_AUDIO,
          "label": "Máxima calidad · MP4"},
     ]
     for h in (1080, 720, 480, 360):
         opts.append({"key": f"h{h}", "kind": "video", "name": f"{h}p", "res": "MP4",
-                     "args": ["-f", "bv*+ba/b", "-S", f"res:{h},vext:mp4", "--merge-output-format", "mp4"] + MP4_AUDIO,
+                     "args": ["-f", "bv*+ba/b", "-S", f"res:{h},vcodec:h264,vext:mp4", "--merge-output-format", "mp4"] + MP4_AUDIO,
                      "label": f"Video MP4 · {h}p"})
     return opts
 
@@ -2682,7 +2687,8 @@ class ConvertPage(tk.Frame):
             if msg:
                 it.status = msg
                 self.app.ui(self.refresh_item, it)
-            cmd = build_convert_cmd(it.path, dst, p, g, force_reencode=force, subs=subs, sub_style=style)
+            cmd = build_convert_cmd(it.path, dst, p, g, force_reencode=force, subs=subs, sub_style=style,
+                                    acodec=info.get("acodec"))
             rc, tail = run_ffmpeg(cmd, info["duration"], prog, it.holder, cwd=workdir)
             if rc == 0 or it.cancel or p["type"] != "video":
                 break
