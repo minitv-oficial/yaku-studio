@@ -34,7 +34,7 @@ from tkinter import ttk, filedialog, messagebox
 #  Constantes y configuración
 # ════════════════════════════════════════════════════════════════════
 APP_NAME = "Yaku Studio"
-APP_VERSION = "2026.12.16.7"     # se compara con version.json en GitHub
+APP_VERSION = "2026.12.16.8"     # se compara con version.json en GitHub
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".yaku_studio.json")
 OLD_CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".video_studio.json")   # versión anterior
 IS_WIN = os.name == "nt"
@@ -4265,20 +4265,45 @@ def tailscale_exe():
     return None
 
 
-def enable_tailscale_https(port):
+def enable_tailscale_https(port, on_link=None, wait=300):
     """Publica el modo celular con https dentro de tu red Tailscale.
-    Devuelve (url_https, enlace_para_activar_https, mensaje)."""
+    Si Tailscale pide activar HTTPS, avisa el enlace con on_link(enlace) y sigue esperando
+    (hasta `wait` segundos) a que lo actives. Devuelve (url_https, enlace, mensaje)."""
     ts = tailscale_exe()
     if not ts:
         return None, None, "No encontré Tailscale en esta PC. Instálalo desde tailscale.com/download."
-    rc, out, err = run_capture([ts, "serve", "--bg", str(port)], timeout=30)
-    txt = (out or "") + "\n" + (err or "")
+    try:
+        proc = popen_lines([ts, "serve", "--bg", str(port)])
+    except OSError as e:
+        return None, None, f"No pude ejecutar Tailscale: {e}"
+    lines, link = [], [None]
+
+    def reader():
+        for raw in proc.stdout:
+            line = raw.decode("utf-8", "replace").strip()
+            lines.append(line)
+            m = re.search(r"https://login\.tailscale\.com/\S+", line)
+            if m and not link[0]:
+                link[0] = m.group(0)
+                if on_link:
+                    on_link(link[0])
+    t = threading.Thread(target=reader, daemon=True)
+    t.start()
+    try:
+        rc = proc.wait(timeout=wait)
+    except subprocess.TimeoutExpired:
+        kill_tree(proc)
+        if link[0]:
+            return None, link[0], ("No se activó a tiempo. Abre el enlace, pulsa «Enable» o «Activar» "
+                                   "y vuelve a pulsar «Activar app (https)».")
+        return None, None, "Tailscale no respondió. ¿Está abierto y conectado en esta PC?"
+    t.join(2)
+    txt = "\n".join(lines)
     if rc != 0:
-        m = re.search(r"https://login\.tailscale\.com/\S+", txt)
-        if m:
-            return None, m.group(0), ("Falta activar HTTPS en tu cuenta de Tailscale. Abre el enlace, "
-                                      "acepta, y vuelve a pulsar el botón.")
-        return None, None, "Tailscale respondió: " + trunc(last_errors(txt.splitlines(), 3), 300)
+        if link[0]:
+            return None, link[0], ("Falta activar HTTPS en tu cuenta de Tailscale. Abre el enlace, "
+                                   "acepta, y vuelve a pulsar el botón.")
+        return None, None, "Tailscale respondió: " + trunc(last_errors(lines, 3) or txt, 300)
     url = None
     rc2, out2, _ = run_capture([ts, "status", "--json"], timeout=20)
     try:
@@ -4771,9 +4796,20 @@ class MobileDialog(BaseDialog):
         port = int(self.app.cfg.get("mobile_port", 8765))
 
         def work():
-            url, link, msg = enable_tailscale_https(port)
+            url, link, msg = enable_tailscale_https(port, on_link=lambda l: self.app.ui(self._app_link, l))
             self.app.ui(self._app_done, url, link, msg)
         threading.Thread(target=work, daemon=True).start()
+
+    def _app_link(self, link):
+        if not self.alive():
+            return
+        self.lbl_app.configure(fg=C_BLUE, text=("Falta un paso: se abrirá una página de Tailscale. Pulsa el botón "
+                                                "para activar HTTPS («Enable»). Esta ventana sigue esperando…"))
+        if not self.btn_link:
+            self.btn_link = FlatButton(self.lbl_app.master, "Abrir enlace para activar HTTPS", lambda: open_url(link),
+                                       kind="outline", padx=10, pady=3)
+            self.btn_link.pack(anchor="w", pady=(4, 0))
+        open_url(link)
 
     def _app_done(self, url, link, msg):
         if not self.alive():
@@ -4785,9 +4821,10 @@ class MobileDialog(BaseDialog):
             self.render()
             return
         self.lbl_app.configure(text=msg, fg=C_ERR if not link else C_BLUE)
-        if link:
-            FlatButton(self.lbl_app.master, "Abrir enlace para activar HTTPS", lambda: open_url(link),
-                       kind="outline", padx=10, pady=3).pack(anchor="w", pady=(4, 0))
+        if link and not self.btn_link:
+            self.btn_link = FlatButton(self.lbl_app.master, "Abrir enlace para activar HTTPS", lambda: open_url(link),
+                                       kind="outline", padx=10, pady=3)
+            self.btn_link.pack(anchor="w", pady=(4, 0))
 
     def set_keep(self, on):
         self.app.cfg["mobile_keep_copy"] = bool(on)

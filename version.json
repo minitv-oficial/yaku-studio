@@ -1,6 +1,6 @@
 {
-  "version": "2026.12.16.7",
+  "version": "2026.12.16.8",
   "file": "yaku_studio.pyw",
-  "sha256": "ff717675047d513e789b231dccd444f7ed324e96224da06e93d222b6d16477d4",
-  "notes": "• NUEVO: App instalable en el celular. En «Usar desde el celular» pulsa «Activar app (https)»: se crea una dirección segura con Tailscale y el celular puede instalar Yaku Studio como una app (pantalla completa, botón Pegar, en casa y fuera de casa).\n• Lo que pides desde el celular queda solo en el celular (la PC lo borra después)."
+  "sha256": "29b8461acc2e2ef11b6c32506a8aeb8310188d5e28795e48028434c657067545",
+  "notes": "• Arreglo: «Activar app (https)» ya no se corta a los 30 segundos. Si Tailscale pide activar HTTPS, se abre la página automáticamente y el programa espera a que aceptes.\n• App instalable en el celular (pantalla completa, botón Pegar, en casa y fuera de casa)."
 }
