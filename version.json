@@ -1,6 +1,6 @@
 {
-  "version": "2026.12.16.5",
+  "version": "2026.12.16.6",
   "file": "yaku_studio.pyw",
-  "sha256": "9e39360036370165c34d9f7cad50cedb1e4be50b344fd82c969fd459f2ce2af4",
-  "notes": "• Modo celular: ahora elige bien la red de tu casa (ya no usa redes virtuales como VirtualBox).\n• Nuevo botón «Permitir en el firewall» y «Probar en esta PC» en la ventana del modo celular."
+  "sha256": "6ba4aeae4271e254a3e5d0b6c896373468ed636d42dd18d8b8c95c4ab1633561",
+  "notes": "• Modo celular: los videos que pides desde el celular ahora quedan SOLO en el celular. La PC los guarda de forma temporal y los borra sola 15 minutos después de que los guardas en el teléfono (o a las 24 horas si no los guardas).\n• Si quieres conservar también una copia en la PC, actívalo en la ventana «Usar desde el celular».\n• Elige bien la red de casa y tiene botón «Permitir en el firewall»."
 }

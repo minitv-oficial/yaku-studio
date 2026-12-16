@@ -34,7 +34,7 @@ from tkinter import ttk, filedialog, messagebox
 #  Constantes y configuración
 # ════════════════════════════════════════════════════════════════════
 APP_NAME = "Yaku Studio"
-APP_VERSION = "2026.12.16.5"     # se compara con version.json en GitHub
+APP_VERSION = "2026.12.16.6"     # se compara con version.json en GitHub
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".yaku_studio.json")
 OLD_CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".video_studio.json")   # versión anterior
 IS_WIN = os.name == "nt"
@@ -309,6 +309,7 @@ DEFAULT_CFG = {
     "mobile_enabled": False,    # modo celular (página web para el celular)
     "mobile_port": 8765,
     "mobile_pin": "",
+    "mobile_keep_copy": False,  # False = lo que se pide desde el celular no se queda en la PC
     "gpu": True,
     "recent": [],
 }
@@ -1205,7 +1206,7 @@ def build_download_cmd(cfg, item, tv, info_json=None):
         lang, auto = item.sub
         cmd += ["--write-auto-subs" if auto else "--write-subs", "--sub-langs", lang]
         cmd += ["--embed-subs"] if item.choice["kind"] == "video" else ["--convert-subs", "srt"]
-    d = cfg.get("download_dir") or HOME_DL
+    d = getattr(item, "dir", None) or cfg.get("download_dir") or HOME_DL
     # Los títulos de Facebook/Instagram/TikTok son el texto completo de la publicación:
     # se recortan para que Windows acepte el nombre del archivo (límite de 255 caracteres).
     if item.playlist:
@@ -4219,6 +4220,33 @@ def local_addresses():
     return out
 
 
+PHONE_TMP = os.path.join(tempfile.gettempdir(), "Yaku Studio celular")
+
+
+def cleanup_phone_files(jobs, max_age=24 * 3600, served_grace=15 * 60):
+    """Borra de la PC los videos temporales del celular: 15 min después de guardarlos en el
+    celular, o a las 24 horas si nunca se guardaron."""
+    now = time.time()
+    for it in list(jobs.values()):
+        fp = it.filepath
+        if getattr(it, "dir", None) != PHONE_TMP or not fp or not os.path.exists(fp):
+            continue
+        if getattr(it, "served_at", 0) and now - it.served_at > served_grace:
+            try:
+                os.remove(fp)
+                it.status = "✔ Guardado en el celular (borrado de la PC)"
+            except OSError:
+                pass
+    if os.path.isdir(PHONE_TMP):
+        for name in os.listdir(PHONE_TMP):
+            fp = os.path.join(PHONE_TMP, name)
+            try:
+                if os.path.isfile(fp) and now - os.path.getmtime(fp) > max_age:
+                    os.remove(fp)
+            except OSError:
+                pass
+
+
 def mobile_options(info):
     """Opciones sencillas para el celular."""
     vids = {o["key"]: o for o in generic_video_options()}
@@ -4267,6 +4295,12 @@ class MobileServer:
             return False
         self.httpd.daemon_threads = True
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+        def janitor(h=self.httpd):
+            while self.httpd is h:
+                cleanup_phone_files(self.jobs)
+                time.sleep(60)
+        threading.Thread(target=janitor, daemon=True).start()
         self.error = ""
         return True
 
@@ -4342,13 +4376,17 @@ def make_mobile_handler(base):
                     out.append({"id": jid, "title": it.title, "state": it.state, "status": it.status,
                                 "percent": round(it.percent, 1), "label": it.choice["label"],
                                 "size": human_size(os.path.getsize(it.filepath)) if ready else "",
-                                "file": f"/f/{jid}" if ready else "", "playlist": bool(it.playlist)})
+                                "file": f"/f/{jid}" if ready else "", "playlist": bool(it.playlist),
+                                "saved": bool(getattr(it, "served_at", 0)),
+                                "temp": getattr(it, "dir", None) == PHONE_TMP})
                 return self._send(200, out)
             if path.startswith("/f/"):
                 it = self.srv.jobs.get(path[3:])
                 if not it or it.state != "done" or not it.filepath or not os.path.exists(it.filepath):
                     return self._send(404, {"error": "no existe"})
-                return self._send_file(it.filepath)
+                if self._send_file(it.filepath) and getattr(it, "dir", None) == PHONE_TMP:
+                    it.served_at = time.time()          # se borrará de la PC en 15 minutos
+                return None
             return self._send(404, {"error": "no existe"})
 
         def _send_file(self, fp):
@@ -4366,8 +4404,12 @@ def make_mobile_handler(base):
             self.send_header("Content-Disposition",
                              f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{urllib.parse.quote(name)}")
             self.end_headers()
-            with open(fp, "rb") as f:
-                shutil.copyfileobj(f, self.wfile, 1024 * 1024)
+            try:
+                with open(fp, "rb") as f:
+                    shutil.copyfileobj(f, self.wfile, 1024 * 1024)
+            except OSError:                     # el celular cortó la descarga
+                return False
+            return True
 
         def do_POST(self):
             path = self.path.split("?")[0]
@@ -4423,6 +4465,8 @@ def make_mobile_handler(base):
                     item = DLItem(url, choice, title=info.get("title"), playlist=True, used_tv=tv, extra=extra)
                 else:
                     item = DLItem(url, choice, title=info.get("title"), playlist=False, used_tv=tv, extra=extra, info=info)
+                if not playlist and not self.srv.app.cfg.get("mobile_keep_copy", False):
+                    item.dir = PHONE_TMP                # solo temporal en la PC
                 jid = os.urandom(6).hex()
                 self.srv.jobs[jid] = item
                 self.srv.app.ui(self.srv.app.pages["download"].enqueue, [item])
@@ -4543,7 +4587,8 @@ async function poll(){
       const st=j.state==='done'?'<span class="ok">✔ Listo '+j.size+'</span>':(j.state==='error'?'<span class="bad">✘ Error</span>':j.status);
       d.innerHTML='<b></b><div class="muted"></div>'+(j.state==='running'||j.state==='queued'?'<div class="bar"><i style="width:'+j.percent+'%"></i></div>':'')+'<div class="muted st"></div>';
       d.querySelector('b').textContent=j.title;d.querySelector('.muted').textContent=j.label;d.querySelector('.st').innerHTML=st;
-      if(j.file){const a=document.createElement('a');a.className='btn';a.href=j.file;a.textContent='⬇ Guardar en el celular';a.setAttribute('download','');d.appendChild(a);}
+      if(j.file){const a=document.createElement('a');a.className='btn';a.href=j.file;a.textContent=j.saved?'⬇ Guardar otra vez':'⬇ Guardar en el celular';a.setAttribute('download','');a.onclick=()=>setTimeout(poll,4000);d.appendChild(a);
+        if(j.temp){const n=document.createElement('div');n.className='muted';n.style.marginTop='6px';n.textContent=j.saved?'Se borrará de la PC en unos minutos.':'Solo se guarda en tu celular (la PC lo borra después).';d.appendChild(n);}}
       else if(j.state==='done'&&j.playlist){const p=document.createElement('div');p.className='muted';p.textContent='Guardada en la PC (carpeta de la lista).';d.appendChild(p);}
       box.appendChild(d);});}
     if(js.some(j=>j.state==='running'||j.state==='queued'))timer=setTimeout(poll,1500);
@@ -4558,7 +4603,7 @@ class MobileDialog(BaseDialog):
     """Activar el modo celular y mostrar el QR / PIN."""
 
     def __init__(self, app):
-        super().__init__(app, "Usar desde el celular", 640, 760, resizable=True)
+        super().__init__(app, "Usar desde el celular", 640, 800, resizable=True)
         self.render()
 
     def render(self):
@@ -4605,6 +4650,11 @@ class MobileDialog(BaseDialog):
                 tk.Label(self.body, text="1) Escanea el código con la cámara del celular.  2) Escribe el PIN.\n"
                                          "Consejo: en el celular, menú del navegador → «Agregar a pantalla de inicio».",
                          font=(FONT, fs(9)), bg=C_CARD, fg=C_MUTED, justify="center").pack(pady=(8, 0))
+                kc = tk.Frame(self.body, bg=C_CARD)
+                kc.pack(fill="x", pady=(10, 0))
+                Toggle(kc, cfg.get("mobile_keep_copy", False), self.set_keep).pack(side="left")
+                tk.Label(kc, text="Guardar también una copia en esta PC  (apagado: solo queda en el celular)",
+                         font=(FONT, fs(9)), bg=C_CARD, fg=C_TEXT).pack(side="left", padx=8)
                 hb = tk.Frame(self.body, bg=C_SOFT, padx=12, pady=8)
                 hb.pack(fill="x", pady=(10, 0))
                 tk.Label(hb, text="¿No abre en el celular?  1) El celular debe estar en el mismo Wi-Fi (o con "
@@ -4635,6 +4685,10 @@ class MobileDialog(BaseDialog):
     def toggle(self, on):
         self.app.set_mobile(on)
         self.render()
+
+    def set_keep(self, on):
+        self.app.cfg["mobile_keep_copy"] = bool(on)
+        save_cfg(self.app.cfg)
 
     def allow_firewall(self):
         """Abre la ventana de Windows (administrador) para permitir el puerto del modo celular."""
