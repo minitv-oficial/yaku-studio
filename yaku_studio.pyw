@@ -34,7 +34,7 @@ from tkinter import ttk, filedialog, messagebox
 #  Constantes y configuración
 # ════════════════════════════════════════════════════════════════════
 APP_NAME = "Yaku Studio"
-APP_VERSION = "2026.12.16.10"     # se compara con version.json en GitHub
+APP_VERSION = "2026.12.16.11"     # se compara con version.json en GitHub
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".yaku_studio.json")
 OLD_CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".video_studio.json")   # versión anterior
 IS_WIN = os.name == "nt"
@@ -317,6 +317,7 @@ DEFAULT_CFG = {
     "mobile_pin": "",
     "mobile_keep_copy": False,  # False = lo que se pide desde el celular no se queda en la PC
     "mobile_https_url": "",     # dirección https de Tailscale (app instalable)
+    "mobile_sessions": [],      # celulares que ya pusieron el PIN (huellas)
     "tray_close": True,         # la X lo deja funcionando junto al reloj (Windows)
     "gpu": True,
     "recent": [],
@@ -4364,7 +4365,8 @@ class MobileServer:
     def __init__(self, app):
         self.app = app
         self.httpd = None
-        self.tokens = set()
+        # sesiones de los celulares (guardadas como huella, sobreviven a cierres y actualizaciones)
+        self.tokens = list(app.cfg.get("mobile_sessions") or [])
         self.fails = {}                 # ip -> (intentos, bloqueado_hasta)
         self.analyses = {}              # id -> datos del análisis
         self.jobs = {}                  # id -> DLItem
@@ -4407,7 +4409,11 @@ class MobileServer:
         h, self.httpd = self.httpd, None
         if h:
             threading.Thread(target=lambda: (h.shutdown(), h.server_close()), daemon=True).start()
-        self.tokens.clear()
+
+    def forget_sessions(self):
+        """Al cambiar el PIN, todos los celulares tendrán que escribirlo de nuevo."""
+        self.tokens = []
+        self.app.cfg["mobile_sessions"] = []
 
     def urls(self):
         port = int(self.app.cfg.get("mobile_port", 8765))
@@ -4449,7 +4455,7 @@ def make_mobile_handler(base):
         def _authed(self):
             for part in (self.headers.get("Cookie") or "").split(";"):
                 k, _, v = part.strip().partition("=")
-                if k == "yk" and v in self.srv.tokens:
+                if k == "yk" and v and hashlib.sha256(v.encode()).hexdigest() in self.srv.tokens:
                     return True
             return False
 
@@ -4533,7 +4539,9 @@ def make_mobile_handler(base):
                     return self._send(429, {"error": "Demasiados intentos. Espera un minuto."})
                 if str(data.get("pin", "")).strip() == str(self.srv.app.cfg.get("mobile_pin", "")):
                     tok = _token(24)
-                    self.srv.tokens.add(tok)
+                    self.srv.tokens = (self.srv.tokens + [hashlib.sha256(tok.encode()).hexdigest()])[-40:]
+                    self.srv.app.cfg["mobile_sessions"] = list(self.srv.tokens)
+                    self.srv.app.ui(save_cfg, self.srv.app.cfg)
                     self.srv.fails.pop(ip, None)
                     return self._send(200, {"ok": True}, headers={
                         "Set-Cookie": f"yk={tok}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict"})
@@ -4893,8 +4901,8 @@ class MobileDialog(BaseDialog):
 
     def new_pin(self):
         self.app.cfg["mobile_pin"] = _new_pin()
+        self.app.mobile.forget_sessions()
         save_cfg(self.app.cfg)
-        self.app.mobile.tokens.clear()
         self.render()
 
 
@@ -5124,6 +5132,7 @@ class App:
         if on:
             if not self.cfg.get("mobile_pin"):
                 self.cfg["mobile_pin"] = _new_pin()
+                self.mobile.forget_sessions()
             self.mobile.start()
         else:
             self.mobile.stop()

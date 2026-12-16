@@ -1,6 +1,6 @@
 {
-  "version": "2026.12.16.10",
+  "version": "2026.12.16.11",
   "file": "yaku_studio.pyw",
-  "sha256": "2151a724e143834a6c32e7728afc60e32c02ff04b944a9f5b574d91d24151918",
-  "notes": "• NUEVO: Lo que descargas desde el celular se guarda solo en el celular al terminar (ya no hace falta tocar «Guardar en el celular»).\n• Yaku Studio puede quedarse junto al reloj y abrirse al encender la PC (Ajustes → Segundo plano).\n• Yaku aparece en el menú Compartir del celular."
+  "sha256": "dd689f482ee21f392a5e6d773cb83b73960c7628fcd99c235013a195b6b0319c",
+  "notes": "• El celular ya no pide el PIN cada vez: la PC recuerda los celulares aunque cierres o actualices Yaku Studio. Solo lo vuelve a pedir si pulsas «Cambiar PIN».\n• Lo que descargas desde el celular se guarda solo en el celular.\n• Yaku Studio puede quedarse junto al reloj y abrirse al encender la PC (Ajustes → Segundo plano)."
 }
