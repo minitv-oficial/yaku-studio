@@ -34,7 +34,7 @@ from tkinter import ttk, filedialog, messagebox
 #  Constantes y configuración
 # ════════════════════════════════════════════════════════════════════
 APP_NAME = "Yaku Studio"
-APP_VERSION = "2026.12.16.15"     # se compara con version.json en GitHub
+APP_VERSION = "2026.12.16.16"     # se compara con version.json en GitHub
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".yaku_studio.json")
 OLD_CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".video_studio.json")   # versión anterior
 IS_WIN = os.name == "nt"
@@ -5037,7 +5037,8 @@ class App:
         self.instance_sock = None
         self.hidden = "--tray" in sys.argv
         self._pending_update = None
-        self.tray = TrayIcon(lambda: self.ui(self.show_window), lambda: self.ui(self.quit_from_tray))
+        self.tray = TrayIcon(lambda: self.ui(self.show_window), lambda: self.ui(self.quit_from_tray),
+                             self.force_exit)
         if not self.tray.start() and self.hidden:
             self.hidden = False
             root.deiconify()
@@ -5051,6 +5052,7 @@ class App:
         self.build_ui()
         root.bind_all("<MouseWheel>", self._wheel)
         root.protocol("WM_DELETE_WINDOW", self.close_window)
+        root.protocol("WM_SAVE_YOURSELF", self.force_exit)
         add_context_menu(root)
         enable_file_drop(root, lambda files: self.ui(self.on_drop, files))
         root.after(150, lambda: dark_titlebar(root, self.theme == "oscuro"))
@@ -5103,6 +5105,22 @@ class App:
             self.hidden = True
         else:
             self.quit()
+
+    def force_exit(self):
+        """Windows o un instalador piden cerrar: se cierra sin preguntar."""
+        try:
+            for name in ("download", "convert"):
+                for it in self.pages[name].items:
+                    it.cancel = True
+                    kill_tree(it.holder.get("proc"))
+            kill_tree(self.pages["edit"].holder.get("proc"))
+            self.alarm.stop()
+            self.mobile.stop()
+            save_cfg(self.cfg)
+            self._release()
+        except Exception:  # noqa
+            pass
+        os._exit(0)
 
     def quit_from_tray(self):
         if self.busy():
@@ -5542,8 +5560,8 @@ class TrayIcon:
     """Ícono de Yaku Studio junto al reloj de Windows (sin librerías extra)."""
     WM_TRAY = 0x8000 + 0x51
 
-    def __init__(self, on_open, on_quit):
-        self.on_open, self.on_quit = on_open, on_quit
+    def __init__(self, on_open, on_quit, on_end=None):
+        self.on_open, self.on_quit, self.on_end = on_open, on_quit, on_end
         self.ok = False
         self.hwnd = None
 
@@ -5613,6 +5631,13 @@ class TrayIcon:
                     return 0
                 if msg == self.taskbar_created and self.ok:   # el Explorador se reinició
                     self._notify(0, 0x1 | 0x2 | 0x4)
+                # Un instalador, una actualización o el apagado de Windows piden cerrar: cerrar de verdad
+                if msg == 0x0011:                              # WM_QUERYENDSESSION
+                    return 1
+                if (msg == 0x0016 and wp) or msg == 0x0010:    # WM_ENDSESSION / WM_CLOSE
+                    if self.on_end:
+                        self.on_end()
+                    return 0
             except Exception:  # noqa
                 pass
             return u.DefWindowProcW(h, msg, wp, lp)

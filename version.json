@@ -1,6 +1,6 @@
 {
-  "version": "2026.12.16.15",
+  "version": "2026.12.16.16",
   "file": "yaku_studio.pyw",
-  "sha256": "3e29f12b387f06055516313df877647a1f2874e6c949537be4b4cef7bcffaa63",
-  "notes": "• Arreglo: el modo celular ahora funciona también en PCs con el instalador antiguo (ya no pide «instala la versión más reciente»).\n• Si el programa no puede abrir, deja el motivo en «error.txt»."
+  "sha256": "e24a8b7c94f2518c26bc624ddc4933348e60c3335d299a08a6c4e7aca269bf7a",
+  "notes": "• Arreglo: el instalador y el apagado de Windows ya pueden cerrar Yaku Studio aunque esté junto al reloj.\n• El modo celular funciona también en PCs con el instalador antiguo."
 }
