@@ -34,7 +34,7 @@ from tkinter import ttk, filedialog, messagebox
 #  Constantes y configuración
 # ════════════════════════════════════════════════════════════════════
 APP_NAME = "Yaku Studio"
-APP_VERSION = "2026.12.16.19"     # se compara con version.json en GitHub
+APP_VERSION = "2026.12.17.1"     # se compara con version.json en GitHub
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".yaku_studio.json")
 OLD_CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".video_studio.json")   # versión anterior
 IS_WIN = os.name == "nt"
@@ -609,6 +609,13 @@ def probe(path):
         "height": v.get("height") if v else None,
         "vcodec": v.get("codec_name") if v else None,
         "acodec": a.get("codec_name") if a else None,
+        "fps": (v.get("r_frame_rate") or v.get("avg_frame_rate")) if v else None,
+        "pix_fmt": v.get("pix_fmt") if v else None,
+        "color": {k: v.get(k) for k in ("color_primaries", "color_transfer", "color_space", "color_range")
+                  if v and v.get(k) and v.get(k) != "unknown"} if v else {},
+        "sample_rate": a.get("sample_rate") if a else None,
+        "channels": a.get("channels") if a else None,
+        "abitrate": int(a.get("bit_rate") or 0) if a else 0,
         "has_video": bool(v),
         "has_audio": bool(a),
         "ext": os.path.splitext(path)[1][1:].upper() or "?",
@@ -728,12 +735,50 @@ def build_convert_cmd(src, dst, preset, gpu=None, force_reencode=False, subs=Non
     return cmd + PROGRESS_ARGS + [dst]
 
 
-def build_trim_cmd(src, dst, start, end, precise, has_video=True, gpu=None):
+def keep_container(ext, vcodec_out="h264"):
+    """Misma extensión que el original, salvo que no admita el códec (WebM no admite H.264)."""
+    ext = (ext or ".mp4").lower()
+    if ext in (".webm",) and vcodec_out in ("h264", "hevc"):
+        return ".mkv"
+    if ext not in (".mp4", ".mkv", ".mov", ".m4v", ".ts", ".webm", ".avi"):
+        return ".mp4"
+    return ext
+
+
+def exact_video_args(info):
+    """Recodifica con calidad máxima (visualmente idéntica) y el MISMO formato: resolución, fotogramas
+    por segundo, color y tipo de códec del original. No escala ni cambia nada más."""
+    vc = (info or {}).get("vcodec") or "h264"
+    pix = (info or {}).get("pix_fmt") or "yuv420p"
+    if vc == "hevc":
+        args = ["-c:v", "libx265", "-preset", "medium", "-crf", "16", "-x265-params", "log-level=error"]
+        if not pix.startswith(("yuv420p", "yuv422p", "yuv444p")):
+            pix = "yuv420p"
+    else:
+        args = ["-c:v", "libx264", "-preset", "medium", "-crf", "15"]
+        if pix not in ("yuv420p", "yuv422p", "yuv444p", "yuvj420p"):
+            pix = "yuv420p"
+    args += ["-pix_fmt", pix]
+    names = {"color_primaries": "-color_primaries", "color_transfer": "-color_trc",
+             "color_space": "-colorspace", "color_range": "-color_range"}
+    for k, v in ((info or {}).get("color") or {}).items():
+        args += [names[k], v]
+    return args
+
+
+def build_trim_cmd(src, dst, start, end, precise, has_video=True, gpu=None, info=None, audio_reencode=False):
     cmd = [tool("ffmpeg"), "-hide_banner", "-y", "-ss", f"{start:.3f}", "-to", f"{end:.3f}", "-i", src]
     if precise:
-        cmd += ["-map", "0:v:0?", "-map", "0:a:0?"]
+        cmd += ["-map", "0:v:0?", "-map", "0:a?", "-map_metadata", "0", "-map_chapters", "-1"]
         if has_video:
-            cmd += gpu_args(gpu, 20) + ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
+            cmd += exact_video_args(info)
+            if (info or {}).get("vcodec") == "hevc" and dst.lower().endswith((".mp4", ".mov", ".m4v")):
+                cmd += ["-tag:v", "hvc1"]
+        if audio_reencode:
+            cmd += ["-c:a", "aac", "-b:a", f"{max(192, ((info or {}).get('abitrate') or 0) // 1000)}k"]
+        else:
+            cmd += ["-c:a", "copy"]                       # el audio se queda tal cual
+        cmd += faststart(os.path.splitext(dst)[1][1:].lower())
     else:
         cmd += ["-map", "0:v?", "-map", "0:a?", "-c", "copy", "-avoid_negative_ts", "make_zero"]
     return cmd + PROGRESS_ARGS + [dst]
@@ -753,10 +798,20 @@ def build_merge_copy_cmd(listfile, dst):
              "-map", "0:v?", "-map", "0:a?", "-c", "copy"] + faststart(ext) + PROGRESS_ARGS + [dst])
 
 
+def merge_signature(i):
+    return (i.get("vcodec"), i.get("width"), i.get("height"), i.get("fps"), i.get("pix_fmt"),
+            i.get("acodec"), i.get("sample_rate"), i.get("channels"))
+
+
 def build_merge_reencode_cmd(infos, dst, gpu=None):
+    """Une videos distintos con el formato del PRIMERO: su tamaño, sus fotogramas por segundo y su audio.
+    Los que tengan otro tamaño se ajustan sin deformarse (con bordes negros)."""
     first = next(i for i in infos if i["has_video"])
     W = max(2, int(first["width"] or 1280) // 2 * 2)
     H = max(2, int(first["height"] or 720) // 2 * 2)
+    fps = first.get("fps") if first.get("fps") and first.get("fps") != "0/0" else "30"
+    rate = int(first.get("sample_rate") or 48000)
+    lay = "mono" if first.get("channels") == 1 else "stereo"
     cmd = [tool("ffmpeg"), "-hide_banner", "-y"]
     filt, pairs, idx = [], [], 0
     for i, info in enumerate(infos):
@@ -770,13 +825,19 @@ def build_merge_reencode_cmd(infos, dst, gpu=None):
                     "-i", "anullsrc=r=48000:cl=stereo"]
             ai = f"{idx}:a:0"
             idx += 1
-        filt.append(f"[{vi}:v:0]scale={W}:{H}:force_original_aspect_ratio=decrease,"
-                    f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v{i}]")
-        filt.append(f"[{ai}]aresample=48000,aformat=channel_layouts=stereo[a{i}]")
+        same_size = info.get("width") == first.get("width") and info.get("height") == first.get("height")
+        geo = "" if same_size else (f"scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,"
+                                    f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,")
+        filt.append(f"[{vi}:v:0]{geo}setsar=1,fps={fps},format=yuv420p[v{i}]")
+        filt.append(f"[{ai}]aresample={rate},aformat=channel_layouts={lay}[a{i}]")
         pairs.append(f"[v{i}][a{i}]")
     filt.append("".join(pairs) + f"concat=n={len(infos)}:v=1:a=1[v][a]")
     cmd += ["-filter_complex", ";".join(filt), "-map", "[v]", "-map", "[a]"]
-    cmd += gpu_args(gpu, 21) + ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
+    vargs = exact_video_args(dict(first, pix_fmt="yuv420p"))
+    if first.get("vcodec") == "hevc" and dst.lower().endswith((".mp4", ".mov", ".m4v")):
+        vargs += ["-tag:v", "hvc1"]
+    cmd += vargs + ["-c:a", "aac", "-b:a", f"{max(192, (first.get('abitrate') or 0) // 1000)}k"]
+    cmd += faststart(os.path.splitext(dst)[1][1:].lower())
     return cmd + PROGRESS_ARGS + [dst]
 
 
@@ -2887,8 +2948,7 @@ class SubStyleDialog(BaseDialog):
 # ════════════════════════════════════════════════════════════════════
 EDIT_TOOLS = [
     ("trim", "✂", "Cortar", "Recorta el inicio o el final"),
-    ("merge", "⧉", "Unir", "Junta varios videos en uno"),
-    ("rotate", "⟲", "Rotar / Voltear", "Gira o pon en espejo"),
+    ("merge", "+", "Unir", "Junta varios videos en uno"),
     ("speed", "»", "Velocidad", "Cámara lenta o rápida"),
     ("mute", "∅", "Quitar audio", "Deja el video sin sonido"),
 ]
@@ -3059,9 +3119,11 @@ class EditPage(tk.Frame):
         self.var_end.trace_add("write", upd)
         upd()
         self.label("Modo")
-        self.var_mode = tk.StringVar(value="fast")
-        self.radio(self.inner, self.var_mode, "fast", "Rápido — sin perder calidad (el corte cae en el fotograma clave más cercano)")
-        self.radio(self.inner, self.var_mode, "precise", "Preciso — corte exacto al segundo (recodifica a MP4, tarda más)")
+        self.var_mode = tk.StringVar(value="precise")
+        self.radio(self.inner, self.var_mode, "precise", "Exacto — corta justo en el tiempo que escribiste. Mismo formato, "
+                                                         "tamaño y audio; imagen en calidad máxima (tarda un poco)")
+        self.radio(self.inner, self.var_mode, "fast", "Instantáneo — copia sin tocar nada, pero el corte puede moverse "
+                                                      "unos segundos (al fotograma clave más cercano)")
 
     def form_merge(self):
         tk.Label(self.inner, text="Unir videos", font=(FONT_SB, fs(13)), bg=C_CARD, fg=C_TEXT,
@@ -3081,9 +3143,12 @@ class EditPage(tk.Frame):
             FlatButton(col, txt, fn, padx=12, pady=4).pack(fill="x", pady=2)
         self._merge_refresh()
         self.label("Modo", top=6)
-        self.var_mmode = tk.StringVar(value="reencode")
-        self.radio(self.inner, self.var_mmode, "reencode", "Compatible — funciona con cualquier video (recodifica a MP4)")
-        self.radio(self.inner, self.var_mmode, "copy", "Rápido — solo si todos los videos tienen el mismo formato y resolución")
+        self.var_mmode = tk.StringVar(value="auto")
+        tk.Label(self.inner, text="El resultado tiene el tamaño, los fotogramas por segundo y el formato del PRIMER video "
+                                  "de la lista. Si todos los videos son del mismo formato, se unen tal cual, sin tocar "
+                                  "la calidad. Si no, se ajustan al primero con calidad máxima.",
+                 font=(FONT, fs(9)), bg=C_CARD, fg=C_MUTED, anchor="w", justify="left",
+                 wraplength=self.app.px(620)).pack(fill="x")
 
     def merge_add(self):
         paths = filedialog.askopenfilenames(parent=self.app.root, filetypes=MEDIA_TYPES,
@@ -3241,11 +3306,11 @@ class EditPage(tk.Frame):
             precise = self.var_mode.get() == "precise"
             stem, ext = os.path.splitext(os.path.basename(info["path"]))
             if precise and info["has_video"]:
-                ext = ".mp4"
+                ext = keep_container(ext, "hevc" if info.get("vcodec") == "hevc" else "h264")
             dst = unique_path(os.path.join(outdir, f"{stem} (cortado){ext}"))
-            tries = [build_trim_cmd(info["path"], dst, s, e, precise, info["has_video"], gpu)]
-            if precise and gpu:
-                tries.append(build_trim_cmd(info["path"], dst, s, e, precise, info["has_video"], None))
+            tries = [build_trim_cmd(info["path"], dst, s, e, precise, info["has_video"], gpu, info)]
+            if precise:      # si el audio original no cabe en ese formato, se pasa a AAC de alta calidad
+                tries.append(build_trim_cmd(info["path"], dst, s, e, precise, info["has_video"], gpu, info, True))
             return tries, e - s, dst, None
         if t == "merge":
             infos = self.merge_infos
@@ -3257,24 +3322,18 @@ class EditPage(tk.Frame):
                 return None
             total = sum(i["duration"] for i in infos)
             stamp = time.strftime("%Y-%m-%d %H.%M.%S")
-            same = len({(i["vcodec"], i["width"], i["height"], i["acodec"]) for i in infos}) == 1
-            if self.var_mmode.get() == "copy" and not same:
-                self.set_status("Los videos no tienen el mismo formato: se usará el modo compatible.")
-            if self.var_mmode.get() == "copy" and same:
-                ext = os.path.splitext(infos[0]["path"])[1] or ".mp4"
-                dst = unique_path(os.path.join(outdir, f"Video unido {stamp}{ext}"))
+            same = len({merge_signature(i) for i in infos}) == 1
+            first_ext = os.path.splitext(infos[0]["path"])[1] or ".mp4"
+            ext2 = keep_container(first_ext, "hevc" if infos[0].get("vcodec") == "hevc" else "h264")
+            if same:                           # mismo formato: se unen tal cual, sin tocar la calidad
+                dst = unique_path(os.path.join(outdir, f"Video unido {stamp}{first_ext}"))
                 lst = write_concat_list([i["path"] for i in infos])
-                dst2 = os.path.splitext(dst)[0] + ".mp4"
-                tries = [build_merge_copy_cmd(lst, dst),
-                         ("fallback", dst2, build_merge_reencode_cmd(infos, dst2, gpu))]
-                if gpu:
-                    tries.append(("fallback", dst2, build_merge_reencode_cmd(infos, dst2, None)))
-                return tries, total, dst, lst
-            dst = unique_path(os.path.join(outdir, f"Video unido {stamp}.mp4"))
-            tries = [build_merge_reencode_cmd(infos, dst, gpu)]
-            if gpu:
-                tries.append(build_merge_reencode_cmd(infos, dst, None))
-            return tries, total, dst, None
+                dst2 = unique_path(os.path.join(outdir, f"Video unido {stamp} (ajustado){ext2}"))
+                return [build_merge_copy_cmd(lst, dst),
+                        ("fallback", dst2, build_merge_reencode_cmd(infos, dst2))], total, dst, lst
+            self.set_status("Los videos tienen formatos distintos: se ajustan al primero con calidad máxima…")
+            dst = unique_path(os.path.join(outdir, f"Video unido {stamp}{ext2}"))
+            return [build_merge_reencode_cmd(infos, dst)], total, dst, None
         info = self._need_file(video=True)
         if not info:
             return None

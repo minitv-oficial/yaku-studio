@@ -1,6 +1,6 @@
 {
-  "version": "2026.12.16.19",
+  "version": "2026.12.17.1",
   "file": "yaku_studio.pyw",
-  "sha256": "0dc445f2121e27546ef1ead0987b19f547c78ec814b6b0e6ac36517e7120722a",
-  "notes": "• Arreglo: los videos con tildes o ñ en el título (por ejemplo «AQUÍ») ahora sí se pasan al celular.\n• Arreglo: si la conexión del celular se corta un momento mientras la PC descarga, la app sigue esperando y guarda el video cuando termina.\n• Una sola app del celular para todas tus PCs."
+  "sha256": "55e1604618a040a3732bdd8da4fb8bc7418435d732506428ad3ed039d15c275f",
+  "notes": "• Editar → Cortar: nuevo modo «Exacto» (ahora es el principal). Corta justo en el tiempo que escribes y conserva el formato, el tamaño, los fotogramas por segundo y el audio original; la imagen en calidad máxima.\n• Editar → Unir: el resultado tiene el tamaño y los fotogramas por segundo del primer video (antes se forzaba a 30). Si todos los videos son del mismo formato, se unen tal cual, sin tocar la calidad.\n• Se quitó «Rotar / Voltear»."
 }
