@@ -1,6 +1,6 @@
 {
-  "version": "2026.12.17.1",
+  "version": "2026.12.23.1",
   "file": "yaku_studio.pyw",
-  "sha256": "55e1604618a040a3732bdd8da4fb8bc7418435d732506428ad3ed039d15c275f",
-  "notes": "• Editar → Cortar: nuevo modo «Exacto» (ahora es el principal). Corta justo en el tiempo que escribes y conserva el formato, el tamaño, los fotogramas por segundo y el audio original; la imagen en calidad máxima.\n• Editar → Unir: el resultado tiene el tamaño y los fotogramas por segundo del primer video (antes se forzaba a 30). Si todos los videos son del mismo formato, se unen tal cual, sin tocar la calidad.\n• Se quitó «Rotar / Voltear»."
+  "sha256": "da69e1229c88c70c10a0f37b5046eec0094a6db94407cd3c0f817f0b8ed65f46",
+  "notes": "• Descargas: si una va muy lenta o se congela, Yaku pide un enlace nuevo solo y continúa desde donde iba.\n• Editar: compatible con más formatos (MTS, M2TS, VOB, OGV, ASF, DivX, MXF…) y guarda en el formato original siempre que se pueda.\n• Cortar «Exacto»: ya no repite un fotograma al inicio; las uniones quedan limpias."
 }

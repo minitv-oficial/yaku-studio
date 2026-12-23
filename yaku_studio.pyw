@@ -34,7 +34,7 @@ from tkinter import ttk, filedialog, messagebox
 #  Constantes y configuración
 # ════════════════════════════════════════════════════════════════════
 APP_NAME = "Yaku Studio"
-APP_VERSION = "2026.12.17.1"     # se compara con version.json en GitHub
+APP_VERSION = "2026.12.23.1"     # se compara con version.json en GitHub
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".yaku_studio.json")
 OLD_CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".video_studio.json")   # versión anterior
 IS_WIN = os.name == "nt"
@@ -201,8 +201,10 @@ def enable_file_drop(widget, callback):
         return False
 
 
-MEDIA_EXTS = (".mp4", ".mkv", ".mov", ".avi", ".webm", ".wmv", ".flv", ".m4v", ".mpg", ".mpeg", ".ts",
-              ".3gp", ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma")
+VIDEO_EXTS = (".mp4", ".mkv", ".mov", ".avi", ".webm", ".wmv", ".flv", ".m4v", ".mpg", ".mpeg", ".ts",
+              ".3gp", ".3g2", ".mts", ".m2ts", ".m2t", ".vob", ".ogv", ".asf", ".divx", ".xvid", ".f4v",
+              ".mpe", ".rm", ".rmvb", ".mxf", ".dv", ".qt")
+MEDIA_EXTS = VIDEO_EXTS + (".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma", ".aiff", ".amr")
 
 
 def expand_media(paths):
@@ -294,6 +296,7 @@ TV_ARGS = ["--extractor-args", "youtube:player_js_variant=tv"]
 PROG_TMPL = ("download:[PROG]%(progress._percent_str)s|%(progress._speed_str)s|"
              "%(progress._eta_str)s|%(progress._total_bytes_str)s|"
              "%(progress._total_bytes_estimate_str)s")
+PROG_TMPL += "|%(progress.downloaded_bytes)s"
 
 DEFAULT_CFG = {
     "download_dir": HOME_DL,
@@ -611,6 +614,8 @@ def probe(path):
         "acodec": a.get("codec_name") if a else None,
         "fps": (v.get("r_frame_rate") or v.get("avg_frame_rate")) if v else None,
         "pix_fmt": v.get("pix_fmt") if v else None,
+        "vprofile": v.get("profile") if v else None,
+        "vtag": v.get("codec_tag_string") if v else None,
         "color": {k: v.get(k) for k in ("color_primaries", "color_transfer", "color_space", "color_range")
                   if v and v.get(k) and v.get(k) != "unknown"} if v else {},
         "sample_rate": a.get("sample_rate") if a else None,
@@ -766,7 +771,181 @@ def exact_video_args(info):
     return args
 
 
+# Contenedores que ffmpeg no adivina por la extensión
+FORMAT_BY_EXT = {".divx": "avi", ".xvid": "avi", ".mts": "mpegts", ".m2ts": "mpegts", ".m2t": "mpegts",
+                 ".vob": "vob", ".mpe": "mpeg", ".mpg": "mpeg", ".mpeg": "mpeg", ".f4v": "mp4", ".3g2": "3g2",
+                 ".asf": "asf", ".ogv": "ogg", ".qt": "mov", ".dv": "dv"}
+
+
+def out_format_args(dst):
+    f = FORMAT_BY_EXT.get(os.path.splitext(dst)[1].lower())
+    return ["-f", f] if f else []
+
+
+# Qué contenedores admiten cada tipo de video
+CODEC_CONTAINERS = {
+    "h264": (".mp4", ".m4v", ".mov", ".qt", ".mkv", ".ts", ".mts", ".m2ts", ".m2t", ".flv", ".f4v", ".3gp", ".3g2", ".avi"),
+    "hevc": (".mp4", ".m4v", ".mov", ".qt", ".mkv", ".ts", ".mts", ".m2ts", ".m2t"),
+    "vp9": (".webm", ".mkv", ".mp4"), "vp8": (".webm", ".mkv"), "av1": (".mp4", ".mkv", ".webm"),
+    "mpeg4": (".avi", ".divx", ".xvid", ".mp4", ".m4v", ".mov", ".mkv", ".3gp"),
+    "mpeg2video": (".mpg", ".mpeg", ".mpe", ".vob", ".ts", ".mts", ".m2ts", ".m2t", ".mkv", ".mxf"),
+    "mpeg1video": (".mpg", ".mpeg", ".mpe", ".mkv"),
+    "wmv2": (".wmv", ".asf", ".avi", ".mkv"), "msmpeg4v3": (".avi", ".divx", ".mkv"),
+    "flv1": (".flv", ".mkv"), "mjpeg": (".avi", ".mov", ".qt", ".mkv"),
+    "theora": (".ogv", ".ogg", ".mkv"), "prores": (".mov", ".qt", ".mkv"), "dvvideo": (".dv", ".mov", ".avi", ".mkv"),
+}
+PRORES_PROFILES = {"proxy": "0", "lt": "1", "standard": "2", "hq": "3", "4444": "4", "4444 xq": "5", "4444xq": "5"}
+
+
+def audio_args_for(ext, kbps=0):
+    """Códec de audio adecuado para ese contenedor, en alta calidad."""
+    ext = ext.lower()
+    if ext in (".wmv", ".asf"):
+        return ["-c:a", "wmav2", "-b:a", "192k"]
+    if ext in (".ogv", ".ogg"):
+        return ["-c:a", "libvorbis", "-q:a", "7"]
+    if ext == ".webm":
+        return ["-c:a", "libopus", "-b:a", "192k"]
+    if ext in (".mpg", ".mpeg", ".mpe"):
+        return ["-c:a", "mp2", "-b:a", "384k"]
+    if ext == ".vob":
+        return ["-c:a", "ac3", "-b:a", "384k"]
+    if ext in (".avi", ".divx", ".xvid"):
+        return ["-c:a", "libmp3lame", "-b:a", "320k"]
+    if ext == ".dv":
+        return ["-c:a", "pcm_s16le", "-ar", "48000"]
+    return ["-c:a", "aac", "-b:a", f"{max(192, (kbps or 0) // 1000)}k"]
+
+
+# Qué audios admite cada contenedor (mkv admite todos)
+AUDIO_OK = {
+    ".webm": ("opus", "vorbis"), ".ogv": ("vorbis", "opus", "flac"), ".ogg": ("vorbis", "opus", "flac"),
+    ".wmv": ("wmav2", "wmav1"), ".asf": ("wmav2", "wmav1"),
+    ".mpg": ("mp2", "ac3", "mp3"), ".mpeg": ("mp2", "ac3", "mp3"), ".mpe": ("mp2", "ac3", "mp3"), ".vob": ("ac3", "mp2"),
+    ".flv": ("aac", "mp3"), ".f4v": ("aac", "mp3"), ".3gp": ("aac",), ".3g2": ("aac",),
+    ".mp4": ("aac", "mp3", "ac3", "eac3", "alac", "opus", "flac"), ".m4v": ("aac", "mp3", "ac3", "eac3", "alac"),
+    ".mov": ("aac", "mp3", "ac3", "alac", "pcm_s16le", "pcm_s24le", "pcm_s16be"), ".qt": ("aac", "mp3", "alac", "pcm_s16le"),
+    ".avi": ("mp3", "ac3", "pcm_s16le", "mp2"), ".divx": ("mp3", "ac3", "pcm_s16le", "mp2"),
+    ".xvid": ("mp3", "ac3", "pcm_s16le", "mp2"),
+    ".ts": ("aac", "mp3", "ac3", "eac3", "mp2"), ".mts": ("aac", "mp3", "ac3", "eac3", "mp2"),
+    ".m2ts": ("aac", "mp3", "ac3", "eac3", "mp2"), ".m2t": ("aac", "mp3", "ac3", "eac3", "mp2"),
+    ".dv": ("pcm_s16le",),
+}
+ISO_EXTS = (".mp4", ".m4v", ".mov", ".qt", ".3gp", ".3g2")    # aquí el audio se puede copiar al cortar exacto
+
+
+def audio_same_args(info, ext):
+    """El MISMO tipo de audio del original, en alta calidad (si el contenedor lo admite)."""
+    ac = (info or {}).get("acodec") or ""
+    k = ((info or {}).get("abitrate") or 0) // 1000
+    ext = ext.lower()
+    table = {"aac": ["-c:a", "aac", "-b:a", f"{max(192, k)}k"], "mp3": ["-c:a", "libmp3lame", "-b:a", "320k"],
+             "ac3": ["-c:a", "ac3", "-b:a", f"{max(384, min(k, 640))}k"],
+             "eac3": ["-c:a", "eac3", "-b:a", f"{max(384, min(k, 1536))}k"],
+             "opus": ["-c:a", "libopus", "-b:a", f"{max(160, k)}k"], "vorbis": ["-c:a", "libvorbis", "-q:a", "7"],
+             "flac": ["-c:a", "flac"], "alac": ["-c:a", "alac"], "mp2": ["-c:a", "mp2", "-b:a", f"{max(256, k)}k"],
+             "wmav2": ["-c:a", "wmav2", "-b:a", f"{max(192, k)}k"], "wmav1": ["-c:a", "wmav2", "-b:a", f"{max(192, k)}k"]}
+    if ac.startswith("pcm_"):
+        table[ac] = ["-c:a", ac]
+    args = table.get(ac)
+    allowed = AUDIO_OK.get(ext)
+    out_codec = {"wmav1": "wmav2"}.get(ac, ac)
+    if args and (allowed is None or out_codec in allowed):
+        return args
+    return audio_args_for(ext, (info or {}).get("abitrate"))
+
+
+def same_format_plan(info, ext):
+    """Cómo guardar «en el mismo formato» que el original: mismo tipo de video y contenedor,
+    calidad máxima. Devuelve {"code", "vargs", "ext"}."""
+    info = info or {}
+    vc = info.get("vcodec") or "h264"
+    ext = (ext or ".mp4").lower()
+    pix = info.get("pix_fmt") or "yuv420p"
+    color = []
+    names = {"color_primaries": "-color_primaries", "color_transfer": "-color_trc",
+             "color_space": "-colorspace", "color_range": "-color_range"}
+    for k, v in (info.get("color") or {}).items():
+        color += [names[k], v]
+    if vc == "hevc":
+        code = "hevc"
+        vargs = ["-c:v", "libx265", "-preset", "medium", "-crf", "16", "-x265-params", "log-level=error",
+                 "-pix_fmt", pix if pix.startswith(("yuv420p", "yuv422p", "yuv444p")) else "yuv420p"] + color
+    elif vc == "vp9":
+        code, vargs = "vp9", ["-c:v", "libvpx-vp9", "-crf", "18", "-b:v", "0", "-row-mt", "1",
+                              "-deadline", "good", "-cpu-used", "3"] + color
+    elif vc == "vp8":
+        code, vargs = "vp8", ["-c:v", "libvpx", "-crf", "6", "-b:v", "30M", "-deadline", "good", "-cpu-used", "2"]
+    elif vc == "av1":
+        code, vargs = "av1", ["-c:v", "libsvtav1", "-crf", "24", "-preset", "8"] + color
+    elif vc == "mpeg4":
+        tag = (info.get("vtag") or "").upper()
+        code, vargs = "mpeg4", ["-c:v", "mpeg4", "-q:v", "1"] + (["-vtag", tag] if tag in ("XVID", "DX50", "DIVX", "FMP4") else [])
+    elif vc in ("mpeg2video", "mpeg1video"):
+        code, vargs = vc, ["-c:v", vc, "-q:v", "1"]
+    elif vc in ("wmv1", "wmv2", "wmv3", "vc1"):
+        code, vargs = "wmv2", ["-c:v", "wmv2", "-q:v", "1"]
+    elif vc in ("msmpeg4v3", "msmpeg4v2", "msmpeg4v1"):
+        code, vargs = "msmpeg4v3", ["-c:v", "msmpeg4", "-q:v", "1"]
+    elif vc == "flv1":
+        code, vargs = "flv1", ["-c:v", "flv", "-q:v", "1"]
+    elif vc == "mjpeg":
+        code, vargs = "mjpeg", ["-c:v", "mjpeg", "-q:v", "1"]
+    elif vc == "theora":
+        code, vargs = "theora", ["-c:v", "libtheora", "-q:v", "10"]
+    elif vc == "prores":
+        prof = PRORES_PROFILES.get(str(info.get("vprofile") or "").lower(), "3")
+        code, vargs = "prores", ["-c:v", "prores_ks", "-profile:v", prof]
+    else:                                   # h264 y todo lo demás (h263, rv40, etc.)
+        p = pix if pix in ("yuv420p", "yuv422p", "yuv444p", "yuvj420p") else "yuv420p"
+        code, vargs = "h264", ["-c:v", "libx264", "-preset", "medium", "-crf", "15", "-pix_fmt", p] + color
+    if ext not in CODEC_CONTAINERS.get(code, ()):
+        ext = ".mp4" if code == "h264" else ".mkv"
+    if code == "hevc" and ext in (".mp4", ".m4v", ".mov", ".qt"):
+        vargs = vargs + ["-tag:v", "hvc1"]
+    return {"code": code, "vargs": vargs, "ext": ext}
+
+
+MP4_FALLBACK = {"code": "h264", "ext": ".mp4",
+                "vargs": ["-c:v", "libx264", "-preset", "medium", "-crf", "15", "-pix_fmt", "yuv420p"]}
+
+
+def build_trim_exact_cmd(src, dst, start, end, info, plan, audio_copy=True):
+    """Corte al fotograma exacto. El audio se copia tal cual (o se recodifica en alta calidad)."""
+    cmd = [tool("ffmpeg"), "-hide_banner", "-y", "-ss", f"{start:.3f}", "-to", f"{end:.3f}", "-i", src,
+           "-map", "0:v:0?", "-map", "0:a?", "-map_metadata", "0", "-map_chapters", "-1",
+           "-fps_mode", "passthrough"] + plan["vargs"]          # sin fotogramas repetidos en el corte
+    ext = os.path.splitext(dst)[1].lower()
+    cmd += ["-c:a", "copy"] if audio_copy else audio_same_args(info, ext)
+    cmd += faststart(ext[1:]) + out_format_args(dst)
+    return cmd + PROGRESS_ARGS + [dst]
+
+
+def plan_trim(info, outdir, start, end, precise):
+    """Lista de intentos (del mejor al más compatible) y archivo de salida para Cortar."""
+    src = info["path"]
+    stem, ext = os.path.splitext(os.path.basename(src))
+    ext = ext or ".mp4"
+    if not precise or not info.get("has_video"):
+        dst = unique_path(os.path.join(outdir, f"{stem} (cortado){ext}"))
+        return [build_trim_cmd(src, dst, start, end, False)], dst
+    plan = same_format_plan(info, ext)
+    dst = unique_path(os.path.join(outdir, f"{stem} (cortado){plan['ext']}"))
+    tries = []
+    if plan["ext"] in ISO_EXTS:            # MP4/MOV: el audio se copia tal cual y queda bien recortado
+        tries.append(build_trim_exact_cmd(src, dst, start, end, info, plan, True))
+    tries.append(build_trim_exact_cmd(src, dst, start, end, info, plan, False))
+    if plan["code"] != "h264" or plan["ext"] != ".mp4":         # último recurso: MP4 de máxima calidad
+        dst3 = unique_path(os.path.join(outdir, f"{stem} (cortado).mp4"))
+        tries.append(("fallback", dst3, build_trim_exact_cmd(src, dst3, start, end, info, MP4_FALLBACK, False)))
+    return tries, dst
+
+
 def build_trim_cmd(src, dst, start, end, precise, has_video=True, gpu=None, info=None, audio_reencode=False):
+    if not precise and os.path.splitext(dst)[1].lower() in (".mpg", ".mpeg", ".mpe", ".vob"):
+        # MPEG-PS: saltar dentro del archivo daña el audio; se recorre desde el inicio (sigue sin recodificar)
+        return ([tool("ffmpeg"), "-hide_banner", "-y", "-i", src, "-ss", f"{start:.3f}", "-to", f"{end:.3f}",
+                 "-map", "0:v?", "-map", "0:a?", "-c", "copy"] + out_format_args(dst) + PROGRESS_ARGS + [dst])
     cmd = [tool("ffmpeg"), "-hide_banner", "-y", "-ss", f"{start:.3f}", "-to", f"{end:.3f}", "-i", src]
     if precise:
         cmd += ["-map", "0:v:0?", "-map", "0:a?", "-map_metadata", "0", "-map_chapters", "-1"]
@@ -781,7 +960,7 @@ def build_trim_cmd(src, dst, start, end, precise, has_video=True, gpu=None, info
         cmd += faststart(os.path.splitext(dst)[1][1:].lower())
     else:
         cmd += ["-map", "0:v?", "-map", "0:a?", "-c", "copy", "-avoid_negative_ts", "make_zero"]
-    return cmd + PROGRESS_ARGS + [dst]
+    return cmd + out_format_args(dst) + PROGRESS_ARGS + [dst]
 
 
 def write_concat_list(paths):
@@ -795,7 +974,8 @@ def write_concat_list(paths):
 def build_merge_copy_cmd(listfile, dst):
     ext = os.path.splitext(dst)[1][1:].lower()
     return ([tool("ffmpeg"), "-hide_banner", "-y", "-f", "concat", "-safe", "0", "-i", listfile,
-             "-map", "0:v?", "-map", "0:a?", "-c", "copy"] + faststart(ext) + PROGRESS_ARGS + [dst])
+             "-map", "0:v?", "-map", "0:a?", "-c", "copy"] + faststart(ext) + out_format_args(dst)
+            + PROGRESS_ARGS + [dst])
 
 
 def merge_signature(i):
@@ -803,7 +983,7 @@ def merge_signature(i):
             i.get("acodec"), i.get("sample_rate"), i.get("channels"))
 
 
-def build_merge_reencode_cmd(infos, dst, gpu=None):
+def build_merge_reencode_cmd(infos, dst, gpu=None, plan=None):
     """Une videos distintos con el formato del PRIMERO: su tamaño, sus fotogramas por segundo y su audio.
     Los que tengan otro tamaño se ajustan sin deformarse (con bordes negros)."""
     first = next(i for i in infos if i["has_video"])
@@ -828,17 +1008,41 @@ def build_merge_reencode_cmd(infos, dst, gpu=None):
         same_size = info.get("width") == first.get("width") and info.get("height") == first.get("height")
         geo = "" if same_size else (f"scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,"
                                     f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,")
-        filt.append(f"[{vi}:v:0]{geo}setsar=1,fps={fps},format=yuv420p[v{i}]")
+        filt.append(f"[{vi}:v:0]{geo}setsar=1,fps={fps}[v{i}]")
         filt.append(f"[{ai}]aresample={rate},aformat=channel_layouts={lay}[a{i}]")
         pairs.append(f"[v{i}][a{i}]")
     filt.append("".join(pairs) + f"concat=n={len(infos)}:v=1:a=1[v][a]")
     cmd += ["-filter_complex", ";".join(filt), "-map", "[v]", "-map", "[a]"]
-    vargs = exact_video_args(dict(first, pix_fmt="yuv420p"))
-    if first.get("vcodec") == "hevc" and dst.lower().endswith((".mp4", ".mov", ".m4v")):
-        vargs += ["-tag:v", "hvc1"]
-    cmd += vargs + ["-c:a", "aac", "-b:a", f"{max(192, (first.get('abitrate') or 0) // 1000)}k"]
-    cmd += faststart(os.path.splitext(dst)[1][1:].lower())
+    ext = os.path.splitext(dst)[1].lower()
+    plan = plan or same_format_plan(first, ext)
+    cmd += plan["vargs"] + audio_same_args(first, ext)
+    cmd += faststart(ext[1:]) + out_format_args(dst)
     return cmd + PROGRESS_ARGS + [dst]
+
+
+def plan_merge(infos, outdir, stamp):
+    """(intentos, destino, lista temporal) para Unir."""
+    first = infos[0]
+    first_ext = os.path.splitext(first["path"])[1] or ".mp4"
+    plan = same_format_plan(first, first_ext)
+    dst_re = unique_path(os.path.join(outdir, f"Video unido {stamp}{plan['ext']}"))
+    tries = []
+    lst = None
+    if len({merge_signature(i) for i in infos}) == 1 and first_ext.lower() not in (".ogv", ".ogg"):
+        # mismo formato: tal cual, sin tocar la calidad (Ogg no se une bien sin recodificar)
+        dst = unique_path(os.path.join(outdir, f"Video unido {stamp}{first_ext}"))
+        lst = write_concat_list([i["path"] for i in infos])
+        tries.append(build_merge_copy_cmd(lst, dst))
+        if dst_re == dst:
+            dst_re = unique_path(os.path.join(outdir, f"Video unido {stamp} (ajustado){plan['ext']}"))
+        tries.append(("fallback", dst_re, build_merge_reencode_cmd(infos, dst_re, plan=plan)))
+    else:
+        dst = dst_re
+        tries.append(build_merge_reencode_cmd(infos, dst, plan=plan))
+    if plan["code"] != "h264" or plan["ext"] != ".mp4":
+        dst3 = unique_path(os.path.join(outdir, f"Video unido {stamp} (mp4).mp4"))
+        tries.append(("fallback", dst3, build_merge_reencode_cmd(infos, dst3, plan=MP4_FALLBACK)))
+    return tries, dst, lst
 
 
 ROTATIONS = [
@@ -869,21 +1073,26 @@ def atempo_chain(s):
     return ",".join(parts)
 
 
-def build_speed_cmd(src, dst, speed, has_audio, gpu=None):
+def build_speed_cmd(src, dst, speed, has_audio, gpu=None, plan=None, info=None):
     cmd = [tool("ffmpeg"), "-hide_banner", "-y", "-i", src]
     if has_audio:
         cmd += ["-filter_complex", f"[0:v:0]setpts=PTS/{speed}[v];[0:a:0]{atempo_chain(speed)}[a]",
                 "-map", "[v]", "-map", "[a]"]
     else:
         cmd += ["-map", "0:v:0", "-vf", f"setpts=PTS/{speed}", "-an"]
-    cmd += gpu_args(gpu, 20) + ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
+    ext = os.path.splitext(dst)[1].lower()
+    if plan:
+        cmd += plan["vargs"] + audio_same_args(info, ext)
+    else:
+        cmd += gpu_args(gpu, 20) + ["-c:a", "aac", "-b:a", "192k"]
+    cmd += faststart(ext[1:]) + out_format_args(dst)
     return cmd + PROGRESS_ARGS + [dst]
 
 
 def build_mute_cmd(src, dst):
     ext = os.path.splitext(dst)[1][1:].lower()
     return ([tool("ffmpeg"), "-hide_banner", "-y", "-i", src, "-map", "0:v", "-c", "copy", "-an"]
-            + faststart(ext) + PROGRESS_ARGS + [dst])
+            + faststart(ext) + out_format_args(dst) + PROGRESS_ARGS + [dst])
 
 
 _FF_NOISE = ("frame=", "fps=", "bitrate=", "total_size=", "out_time", "dup_frames=",
@@ -1591,6 +1800,40 @@ def find_downloaded_file(it, cfg):
     return best[1] if best else None
 
 
+class SlowGuard:
+    """Detecta descargas frenadas por el servidor. feed() devuelve True cuando conviene pedir un enlace nuevo:
+    menos de LIMIT de promedio durante WINDOW segundos y todavía falta más de MIN_LEFT, o nada durante STALL."""
+    LIMIT = 200 * 1024
+    WINDOW = 25
+    MIN_LEFT = 180
+    STALL = 90
+    MAX_RENEW = 3
+
+    def __init__(self):
+        self.t0 = self.b0 = None
+        self.last = None                          # última señal de avance (None = no está descargando)
+
+    def feed(self, now, done, total):
+        if self.t0 is None or done < self.b0:     # empieza otra parte (video → audio)
+            self.t0, self.b0 = now, done
+        self.last = now
+        dt = now - self.t0
+        if dt < self.WINDOW:
+            return False
+        rate = (done - self.b0) / dt
+        self.t0, self.b0 = now, done
+        if rate >= self.LIMIT:
+            return False
+        return total <= 0 or (total - done) / max(rate, 1) > self.MIN_LEFT
+
+    def idle(self):
+        """yt-dlp está haciendo otra cosa (uniendo, analizando…): no contar ese tiempo."""
+        self.t0 = self.b0 = self.last = None
+
+    def stalled(self, now):
+        return self.last is not None and now - self.last > self.STALL
+
+
 class DLItem:
     def __init__(self, url, choice, title=None, sub=None, playlist=None, used_tv=None, extra=None, info=None):
         self.url = url
@@ -2039,13 +2282,26 @@ class DownloadPage(tk.Frame):
                     for tv in tv_order(u, it.used_tv)]
         if it.info_json and os.path.exists(it.info_json):
             attempts.insert(0, (it.url, it.extra, bool(it.used_tv), it.info_json))   # rápido
+        renewals = 0
         for n, (u, extra, tv, ij) in enumerate(attempts):
             it.part, it.percent = 0, 0
             it.url, it.extra = u, extra
             if n:
                 it.status = "Reintentando con otro método…"
                 self.app.ui(self.refresh_item, it)
-            rc = self._exec(it, build_download_cmd(self.app.cfg, it, tv, ij))
+            rc = self._exec(it, build_download_cmd(self.app.cfg, it, tv, ij), renewals < SlowGuard.MAX_RENEW)
+            # Enlace frenado: pedir uno nuevo. Lo ya descargado (.part) se conserva y continúa desde ahí.
+            while it.renew and not it.cancel:
+                renewals += 1
+                it.part, it.speed, it.eta = 0, "", ""
+                it.status = "Descarga frenada: pidiendo un enlace nuevo…"
+                self.app.ui(self.refresh_item, it)
+                time.sleep(2)
+                if it.cancel:
+                    break
+                tv2 = (not tv) if renewals % 2 == 0 and is_youtube(u) else tv
+                rc = self._exec(it, build_download_cmd(self.app.cfg, it, tv2, None),
+                                renewals < SlowGuard.MAX_RENEW)
             if ij:
                 try:
                     os.remove(ij)
@@ -2065,19 +2321,33 @@ class DownloadPage(tk.Frame):
         it.state, it.status = "error", "✘ Error al descargar"
         it.error = last_errors(it.tail, 8)
 
-    def _exec(self, it, cmd):
+    def _exec(self, it, cmd, may_renew=False):
+        it.renew = False
         try:
             p = popen_lines(cmd)
         except OSError as e:
             it.tail.append(f"ERROR: no se pudo ejecutar yt-dlp: {e}")
             return -1
         it.holder["proc"] = p
+        guard = SlowGuard()
+
+        def renew():
+            it.renew = True
+            kill_tree(p)
+
+        def watch():                              # descarga detenida del todo: yt-dlp ya ni avisa
+            while p.poll() is None and not it.renew:
+                time.sleep(1)
+                if guard.stalled(time.time()):
+                    renew()
+        if may_renew:
+            threading.Thread(target=watch, daemon=True).start()
         for raw in p.stdout:
             line = raw.decode("utf-8", "replace").rstrip()
             if not line:
                 continue
             if line.startswith("[PROG]"):
-                parts = (line[6:].split("|") + [""] * 5)[:5]
+                parts = (line[6:].split("|") + [""] * 6)[:6]
                 m = re.search(r"([\d.]+)%", parts[0])
                 if m:
                     it.percent = float(m.group(1))
@@ -2085,6 +2355,12 @@ class DownloadPage(tk.Frame):
                 it.eta = parts[2].strip() if "N/A" not in parts[2] else ""
                 tot = parts[3].strip() if "N/A" not in parts[3] else parts[4].strip()
                 it.total = "" if "N/A" in tot else tot
+                if parts[5].strip().isdigit() and may_renew and not it.renew:
+                    done = int(parts[5])
+                    if it.percent >= 100:
+                        guard.idle()
+                    elif guard.feed(time.time(), done, done * 100 / it.percent if m and it.percent else 0):
+                        renew()
                 if it.choice["kind"] == "video" and it.part <= 1:
                     it.status = "Descargando video…"
                 else:
@@ -2094,6 +2370,8 @@ class DownloadPage(tk.Frame):
                     it.last_ui = now
                     self.app.ui(self.refresh_item, it)
                 continue
+            if not line.startswith("[download]"):
+                guard.idle()
             it.tail.append(line)
             it.tail = it.tail[-60:]
             m = re.match(r"\[download\] Destination: (.+)$", line)
@@ -2124,6 +2402,8 @@ class DownloadPage(tk.Frame):
             self.app.ui(self.refresh_item, it)
         rc = p.wait()
         it.holder["proc"] = None
+        if rc == 0:
+            it.renew = False                      # terminó justo antes de cortarla
         return rc
 
 
@@ -2273,8 +2553,7 @@ class FormatPicker(BaseDialog):
 # ════════════════════════════════════════════════════════════════════
 #  CONVERTIR VIDEO
 # ════════════════════════════════════════════════════════════════════
-MEDIA_TYPES = [("Video y audio", "*.mp4 *.mkv *.mov *.avi *.webm *.wmv *.flv *.m4v *.mpg *.mpeg *.ts *.3gp "
-                                 "*.mp3 *.wav *.m4a *.aac *.flac *.ogg *.opus *.wma"),
+MEDIA_TYPES = [("Video y audio", " ".join("*" + e for e in MEDIA_EXTS)),
                ("Todos los archivos", "*.*")]
 
 
@@ -3303,14 +3582,7 @@ class EditPage(tk.Frame):
                 messagebox.showinfo(APP_NAME, "El final debe ser mayor que el inicio.", parent=self.app.root)
                 return None
             e = min(e, info["duration"] or e)
-            precise = self.var_mode.get() == "precise"
-            stem, ext = os.path.splitext(os.path.basename(info["path"]))
-            if precise and info["has_video"]:
-                ext = keep_container(ext, "hevc" if info.get("vcodec") == "hevc" else "h264")
-            dst = unique_path(os.path.join(outdir, f"{stem} (cortado){ext}"))
-            tries = [build_trim_cmd(info["path"], dst, s, e, precise, info["has_video"], gpu, info)]
-            if precise:      # si el audio original no cabe en ese formato, se pasa a AAC de alta calidad
-                tries.append(build_trim_cmd(info["path"], dst, s, e, precise, info["has_video"], gpu, info, True))
+            tries, dst = plan_trim(info, outdir, s, e, self.var_mode.get() == "precise")
             return tries, e - s, dst, None
         if t == "merge":
             infos = self.merge_infos
@@ -3322,18 +3594,10 @@ class EditPage(tk.Frame):
                 return None
             total = sum(i["duration"] for i in infos)
             stamp = time.strftime("%Y-%m-%d %H.%M.%S")
-            same = len({merge_signature(i) for i in infos}) == 1
-            first_ext = os.path.splitext(infos[0]["path"])[1] or ".mp4"
-            ext2 = keep_container(first_ext, "hevc" if infos[0].get("vcodec") == "hevc" else "h264")
-            if same:                           # mismo formato: se unen tal cual, sin tocar la calidad
-                dst = unique_path(os.path.join(outdir, f"Video unido {stamp}{first_ext}"))
-                lst = write_concat_list([i["path"] for i in infos])
-                dst2 = unique_path(os.path.join(outdir, f"Video unido {stamp} (ajustado){ext2}"))
-                return [build_merge_copy_cmd(lst, dst),
-                        ("fallback", dst2, build_merge_reencode_cmd(infos, dst2))], total, dst, lst
-            self.set_status("Los videos tienen formatos distintos: se ajustan al primero con calidad máxima…")
-            dst = unique_path(os.path.join(outdir, f"Video unido {stamp}{ext2}"))
-            return [build_merge_reencode_cmd(infos, dst)], total, dst, None
+            tries, dst, lst = plan_merge(infos, outdir, stamp)
+            if len({merge_signature(i) for i in infos}) > 1:
+                self.set_status("Los videos tienen formatos distintos: se ajustan al primero con calidad máxima…")
+            return tries, total, dst, lst
         info = self._need_file(video=True)
         if not info:
             return None
@@ -3346,10 +3610,13 @@ class EditPage(tk.Frame):
             return tries, info["duration"], dst, None
         if t == "speed":
             s = float(self.var_speed.get())
-            dst = unique_path(os.path.join(outdir, f"{stem} ({s:g}x).mp4"))
-            tries = [build_speed_cmd(info["path"], dst, s, info["has_audio"], gpu)]
-            if gpu:
-                tries.append(build_speed_cmd(info["path"], dst, s, info["has_audio"], None))
+            plan = same_format_plan(info, ext)
+            dst = unique_path(os.path.join(outdir, f"{stem} ({s:g}x){plan['ext']}"))
+            tries = [build_speed_cmd(info["path"], dst, s, info["has_audio"], plan=plan, info=info)]
+            if plan["ext"] != ".mp4" or plan["code"] != "h264":
+                dst3 = unique_path(os.path.join(outdir, f"{stem} ({s:g}x).mp4"))
+                tries.append(("fallback", dst3, build_speed_cmd(info["path"], dst3, s, info["has_audio"],
+                                                                 plan=MP4_FALLBACK, info=info)))
             return tries, info["duration"] / s, dst, None
         if t == "mute":
             dst = unique_path(os.path.join(outdir, f"{stem} (sin audio){ext}"))
@@ -3362,11 +3629,11 @@ class EditPage(tk.Frame):
         for n, attempt in enumerate(tries):
             if isinstance(attempt, tuple):
                 _, dst, cmd = attempt
-                self.app.ui(self.set_status, "No eran compatibles para unir rápido; recodificando…")
+                self.app.ui(self.set_status, "Probando otra forma compatible…")
             else:
                 cmd = attempt
                 if n:
-                    self.app.ui(self.set_status, "Reintentando sin aceleración GPU…")
+                    self.app.ui(self.set_status, "Probando otra forma…")
             rc, tail = run_ffmpeg(cmd, duration, prog, self.holder)
             if rc == 0 or self.cancelled:
                 break
